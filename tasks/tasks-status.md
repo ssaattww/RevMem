@@ -2,6 +2,11 @@
 
 > 更新ルール: このファイルは `task-breakdown-planner`、`task-consistency-manager`、または `progress-sync-manager` を通してのみ更新する。
 
+## Issue #126 / PR #155 ロック試験の失敗処理
+
+- I126-PRE-FREEZE（P4、残作業S）: 通常レビューの必須指摘0件。CI は初回版と診断追加版とも成功。動作と検証の[通常記録](../reports/issue-126-pr155-normal-consolidated-20261127.md)、通常引継ぎは `handoffs/issue-126-pr155-normal-review-closure-20261127.yaml`。依存は既存T604/T605/T606統合検証。管理版での確認を残す。
+- I126-INDEPENDENT: 未実施。管理版の検証後に別担当。終了条件は #126 のみ。Windowsでの新規実測、製品とT607の変更は対象外。
+
 ## Issue #154 / PR #151 GitHub Viewed の取得と表示
 
 - I154-READ: 読み取りのみの実装・通常レビューを完了。通常必須6件を解消し、CI対応も確認。技術版 `4f0726181e540da33b69131bbe700ebbafeb4eba` の自動 CI 46075453598 は成功。
