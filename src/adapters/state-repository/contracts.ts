@@ -124,6 +124,8 @@ export interface ReviewStateCreateTransactionLike {
   readonly next: ReviewStateTransactionSnapshotPair;
   /** Optional cancellation fence for callers whose create must remain tied to an active generation. */
   readonly signal?: AbortSignal;
+  /** Revalidates a tentative create after staging, before the repository manifest becomes visible. */
+  readonly beforeManifestPublication?: () => Promise<(() => void) | void>;
 }
 
 /** Immutable context document selected by a repository-style manifest. */
@@ -178,7 +180,7 @@ export interface AtomicTextFileStore {
    *
    * @throws Rejects when directory creation, temporary writing, flushing, replacement, or cleanup cannot complete.
    */
-  writeTextAtomically(filePath: string, content: string, signal?: AbortSignal): Promise<void>;
+  writeTextAtomically(filePath: string, content: string, signal?: AbortSignal, beforeReplace?: () => Promise<(() => void) | void>): Promise<void>;
   /** Removes a persisted path through the same injected storage boundary. */
   deleteText?(filePath: string): Promise<void>;
 }

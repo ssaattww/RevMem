@@ -3,7 +3,7 @@ import * as vscode from "vscode";
 
 import { NodeSha256StableHash } from "../adapters/crypto/index";
 import { getActiveReviewFileExclusionPolicyService } from "../application/file-exclusion/review-file-exclusion-policy-service";
-import { createNodeLocalGitAdapter } from "../adapters/local-git/index";
+import { createNodeLocalGitAdapter, gitInspectionStartPath } from "../adapters/local-git/index";
 import { runPersistenceStartupMigration } from "../adapters/persistence-startup-migration";
 import {
   composeStartupFeedback,
@@ -42,6 +42,7 @@ import { refreshCurrentContextPullRequestViews } from "./current-context/current
 import { createCurrentContextInspectionSession } from "./current-context/current-context-inspection-session";
 import { resolveCurrentContextRepositories, workspaceUriToFilesystemPath } from "../application/review-context/repository-resolution";
 import { resolveT305RepositoryRootUri } from "../application/repository-path/repository-root-uri";
+import type { CurrentContextRuntimeCompositionPort } from "../ui/current-context/current-context-runtime-composition";
 import {
   registerCurrentContextRuntime,
 } from "../ui/current-context/vscode-current-context-runtime";
@@ -61,6 +62,7 @@ import {
   registerT405ReviewContextsRuntime,
   type RegisteredT405ReviewContextsRuntime,
 } from "./review-contexts/review-contexts-runtime";
+import { linkAbortSignal } from "./review-contexts/link-abort-signal";
 import {
   PullRequestReviewRuntime,
   type PullRequestReviewRuntimeOptions
@@ -121,7 +123,9 @@ export interface PullRequestReviewRuntimeTestFixture {
 
 /** Ports owned by the T305 activation composition for the public Current Context command. */
 export interface T305CurrentContextRuntimeCompositionPorts {
-  readonly prepareExplicitSelection?: (signal?: AbortSignal, feedbackContext?: OperationFeedbackContext) => Promise<void>;
+  readonly discoverFreshPullRequest?: CurrentContextRuntimeCompositionPort["discoverFreshPullRequest"];
+  readonly enumerateReadOnlyCandidates?: CurrentContextRuntimeCompositionPort["enumerateReadOnlyCandidates"];
+  readonly prepareExplicitSelection?: CurrentContextRuntimeCompositionPort["prepareExplicitSelection"];
   readonly enumerateCandidates: (signal?: AbortSignal, feedbackContext?: OperationFeedbackContext) => Promise<readonly CurrentContextUiSnapshot[]>;
   readonly resolveFallback: (candidates: readonly CurrentContextUiSnapshot[], signal?: AbortSignal) => Promise<CurrentContextUiSnapshot | CurrentContextNonDestructiveOutcome | undefined>;
   readonly requestSelection: (candidates: readonly CurrentContextUiSnapshot[], signal?: AbortSignal) => Promise<CurrentContextUiSnapshot | undefined>;
@@ -137,17 +141,21 @@ export const createT305CurrentContextRuntimeComposition = (
   ...ports,
   prepareExplicitSelection: prepareExplicitSelection === undefined
     ? undefined
-    : async (signal, feedbackContext) => {
+    : async (signal, feedbackContext, assertEditorOwner) => {
       try {
-        await prepareExplicitSelection(signal, feedbackContext);
+        const plan = await prepareExplicitSelection(signal, feedbackContext, assertEditorOwner);
+        if (signal?.aborted === true) throw new OperationCancelledError();
+        return plan;
       } catch (error) {
         if (signal?.aborted === true) throw new OperationCancelledError();
         throw error;
       }
-      if (signal?.aborted === true) throw new OperationCancelledError();
     },
   });
 };
+
+// Internal rollback switch. The existing path is retained for unsupported owners.
+const FRESH_EXPLICIT_PR_PREVIEW = true;
 
 export async function activate(context: vscode.ExtensionContext): Promise<unknown> {
   // Startup migration can fail before the main runtime composition. Install the
@@ -473,12 +481,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<unknow
   };
 
   const currentContextComposition = createT305CurrentContextRuntimeComposition(selection, {
-    prepareExplicitSelection: async (signal, feedbackContext) => {
-      await reviewContextsRuntimeRef.current?.preparePullRequestCandidateForExplicitContextSelection?.(
+    enumerateReadOnlyCandidates: enumerateLocalContexts,
+    prepareExplicitSelection: (signal, feedbackContext, assertEditorOwner) =>
+      (FRESH_EXPLICIT_PR_PREVIEW
+        ? reviewContextsRuntimeRef.current?.prepareActivatedExplicitSelection
+        : reviewContextsRuntimeRef.current?.preparePullRequestCandidateForExplicitContextSelection)?.(
         signal,
         feedbackContext,
-      );
-    },
+        assertEditorOwner,
+      ) ?? Promise.resolve(),
     enumerateCandidates: enumerateContexts,
     resolveFallback,
     requestSelection: async (available, signal) => {
@@ -506,11 +517,15 @@ export async function activate(context: vscode.ExtensionContext): Promise<unknow
         description: snapshot.context.detail,
         snapshot
       }));
-      const selected = await vscode.window.showQuickPick(items, {
-        placeHolder: "レビューコンテキストを選択"
-      });
-      if (signal?.aborted === true) return undefined;
-      return selected?.snapshot;
+      const cancellation = new vscode.CancellationTokenSource();
+      const unlink = linkAbortSignal(signal, () => cancellation.cancel());
+      try {
+        const selected = await vscode.window.showQuickPick(items, {
+          placeHolder: "レビューコンテキストを選択"
+        }, cancellation.token);
+        if (signal?.aborted === true) return undefined;
+        return selected?.snapshot;
+      } finally { unlink(); cancellation.dispose(); }
     }
   });
 
@@ -799,23 +814,37 @@ export async function activate(context: vscode.ExtensionContext): Promise<unknow
     invokeCommand: (operation, editor) => invokeValidatedPullRequestCommand(operation, editor),
   }));
 
+  const updateGlobalContextProjection = (snapshot: CurrentContextUiSnapshot | undefined): void => {
+    globalRuntime.clear();
+    globalSource.setContext(snapshot);
+    captureTestGlobalUnderstandingContext(snapshot);
+  };
   const currentContextRuntime = registerCurrentContextRuntime(
     context,
     {
+      editorGitDirectory: (document) => {
+        if (!FRESH_EXPLICIT_PR_PREVIEW) return undefined;
+        const file = workspaceFilesystemPath(document.uri);
+        return file === undefined ? undefined : gitInspectionStartPath(file);
+      },
+      resolveEditorGitRoot: async (directory) => {
+        const result = await git.inspectRepository(directory);
+        return result.kind === "repository" ? result.repository.rootPath : undefined;
+      },
       recompute: (signal, feedbackContext, options) => currentContextComposition.recompute(signal, feedbackContext, options),
+      invalidateProjection: () => {
+        currentContextComposition.invalidateProjection();
+        updateGlobalContextProjection(undefined);
+      },
       acceptRecomputed: (snapshot) => {
-        globalRuntime.clear();
         currentContextComposition.acceptRecomputed(snapshot);
-        globalSource.setContext(snapshot);
-        captureTestGlobalUnderstandingContext(snapshot);
+        updateGlobalContextProjection(snapshot);
       },
       acceptExplicit: (snapshot) => {
-        globalRuntime.clear();
         currentContextComposition.acceptExplicit(snapshot);
-        globalSource.setContext(snapshot);
-        captureTestGlobalUnderstandingContext(snapshot);
+        updateGlobalContextProjection(snapshot);
       },
-      selectContext: (signal, feedbackContext) => currentContextComposition.selectContext(signal, feedbackContext)
+      selectContext: (signal, feedbackContext, assertEditorOwner) => currentContextComposition.selectContext(signal, feedbackContext, assertEditorOwner)
     },
     {
       setSelectedContext: acceptSelectedContext,

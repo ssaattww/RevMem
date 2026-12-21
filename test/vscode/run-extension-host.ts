@@ -255,6 +255,11 @@ async function main(): Promise<void> {
     userData: join(temporaryDirectory.path, "t302-user-data"),
     extensions: join(temporaryDirectory.path, "t302-extensions")
   };
+  const explicitPrTabsPaths = {
+    workspace: join(temporaryDirectory.path, "explicit-pr-tabs-workspace"),
+    userData: join(temporaryDirectory.path, "explicit-pr-tabs-user-data"),
+    extensions: join(temporaryDirectory.path, "explicit-pr-tabs-extensions")
+  };
   const lifecyclePaths = {
     workspace: join(temporaryDirectory.path, "lifecycle-workspace"),
     userData: join(temporaryDirectory.path, "lifecycle-user-data"),
@@ -324,6 +329,7 @@ async function main(): Promise<void> {
       ...Object.values(t506Paths),
       ...Object.values(t506WorkspacePaths),
       ...Object.values(t302Paths),
+      ...Object.values(explicitPrTabsPaths),
       ...Object.values(lifecyclePaths),
       t609Paths.workspace,
       t609Paths.additionalWorkspace,
@@ -446,6 +452,7 @@ async function main(): Promise<void> {
     for (const phase of testPhases) {
       await launch(`lifecycle-${phase}`, lifecyclePaths, join(__dirname, "suite"), phase);
     }
+    await launch("explicit-pr-tab-switch", explicitPrTabsPaths, join(__dirname, "explicit-pr-tab-switch-suite"));
   } finally {
     await cleanupOwnedTemporaryDirectory({
       rootPath: temporaryDirectory.path,

@@ -1,4 +1,5 @@
 ﻿import path from "node:path";
+import type { CurrentContextEditorGuard, FreshPullRequestSelectionPlan } from "../../ui/current-context/current-context-runtime-composition";
 import * as vscode from "vscode";
 
 import { NodeSha256StableHash } from "../../adapters/crypto/index";
@@ -55,6 +56,7 @@ import {
   type PullRequestRemoteDataPort,
 } from "../../application/github-pr-diff/index";
 import {
+  OperationCancelledError,
   reportActiveOperationProgress,
   reportActivePullRequestRefresh,
   reportActiveStorageLockDiagnostic,
@@ -214,7 +216,16 @@ extends RegisteredReviewContextsRuntime {
   preparePullRequestCandidateForExplicitContextSelection?(
     signal?: AbortSignal,
     feedbackContext?: OperationFeedbackContext,
+    assertEditorOwner?: CurrentContextEditorGuard,
   ): Promise<void>;
+  prepareActivatedExplicitSelection?(
+    signal?: AbortSignal, feedbackContext?: OperationFeedbackContext, assertEditorOwner?: CurrentContextEditorGuard,
+  ): Promise<FreshPullRequestSelectionPlan | void>;
+  discoverFreshPullRequest?(
+    signal?: AbortSignal,
+    feedbackContext?: OperationFeedbackContext,
+    assertEditorOwner?: CurrentContextEditorGuard,
+  ): Promise<FreshPullRequestSelectionPlan | undefined>;
   augmentCurrentContextCandidates(
     localCandidates: readonly CurrentContextUiSnapshot[],
     signal?: AbortSignal,
@@ -1215,6 +1226,7 @@ export function registerT405ReviewContextsRuntime(
     feedbackContext?: OperationFeedbackContext,
     operationCache?: PullRequestLifecycleOperationCache,
     selectedContextId?: string,
+    validateOwner?: () => Promise<void>,
   ): Promise<boolean> => {
     const assertCurrent = (): void => {
       if (signal?.aborted === true) {
@@ -1256,6 +1268,7 @@ export function registerT405ReviewContextsRuntime(
         });
       }
       for (const update of updates) {
+        if (validateOwner !== undefined) await validateOwner();
         assertCurrent();
         await contextStateService.update(update);
       }
@@ -1273,7 +1286,9 @@ export function registerT405ReviewContextsRuntime(
             }
             return loadRepositorySnapshot.call(repository, repositoryId);
           },
-          commitRepository: (transaction) => {
+          commitRepository: async (transaction) => {
+            if (validateOwner !== undefined) await validateOwner();
+            assertCurrent();
             const commitRepository = repository.commitRepository;
             if (commitRepository === undefined) {
               throw new Error("Review-state repository does not support repository-owner atomic commits.");
@@ -1410,6 +1425,9 @@ export function registerT405ReviewContextsRuntime(
     feedbackContext?: OperationFeedbackContext,
     signal?: AbortSignal,
     synchronizeBeforeSearch = true,
+    assertEditorOwner?: CurrentContextEditorGuard,
+    takeFreshPlan?: (plan: FreshPullRequestSelectionPlan) => void,
+    preserveLegacyFallback = false,
   ): Promise<void> => {
     const lifecycleCache = pullRequestLifecycleOperationCaches.forOperation(feedbackContext);
     const detectionGeneration = ++pullRequestDetectionGeneration;
@@ -1453,16 +1471,41 @@ export function registerT405ReviewContextsRuntime(
     if (identity === undefined) throw new Error("GitHub remoteを解決できません。");
     const localHead = local.head;
     if (localHead === undefined) throw new Error("PR再検出にはHEADが必要です。");
-    const pullRequestSynchronizationRevision = (await timed("repository-inspection", async () =>
-      await options.git.resolveIdentityRemoteTrackingRevision(local, signal))) ?? localHead;
+    const observedTracking = await timed("repository-inspection", () => options.git.resolveIdentityRemoteTrackingRevision(local, signal));
+    const pullRequestSynchronizationRevision = observedTracking ?? localHead;
     assertDetectionCurrent();
     const branchTarget = await timed("repository-inspection", () => options.git.resolvePullRequestBranch(local, signal));
     assertDetectionCurrent();
     const headRepository = branchTarget === undefined ? undefined : parseGitHubRemote(branchTarget.remoteUrl);
     const branchIdentity = branchTarget === undefined || headRepository === undefined ? undefined
       : { headRef: branchTarget.headRef, headRepository };
+    // Explicit detection can outlive Git changes made outside VS Code, even
+    // with no editor event. Recheck the same search owner before mutations.
+    const validateExplicitOwner = async (checkEditor = true, requireObservedTracking = false): Promise<void> => {
+      const latest = await options.git.inspectRepository(local.rootPath);
+      assertDetectionCurrent();
+      if (latest.kind !== "repository" || latest.repository.rootPath !== local.rootPath ||
+          latest.repository.repositoryId !== local.repositoryId || latest.repository.head !== localHead ||
+          latest.repository.remote?.name !== local.remote?.name || latest.repository.remote?.rawUrl !== local.remote?.rawUrl ||
+          latest.repository.branch.kind !== local.branch.kind ||
+          (latest.repository.branch.kind === "branch" && local.branch.kind === "branch" &&
+            latest.repository.branch.fullRef !== local.branch.fullRef)) {
+        throw new OperationCancelledError();
+      }
+      const [tracking, target] = await Promise.all([
+        options.git.resolveIdentityRemoteTrackingRevision(latest.repository, signal),
+        options.git.resolvePullRequestBranch(latest.repository, signal),
+      ]);
+      assertDetectionCurrent();
+      if ((tracking ?? localHead) !== pullRequestSynchronizationRevision || (requireObservedTracking && tracking !== observedTracking) ||
+          target?.headRef !== branchTarget?.headRef || target?.remoteUrl !== branchTarget?.remoteUrl) {
+        throw new OperationCancelledError();
+      }
+      if (checkEditor) await assertEditorOwner?.(local.rootPath);
+    };
     const persistedBefore = await timed("repository-inspection", () => repository.listRepositoryContexts(local.repositoryId));
     assertDetectionCurrent();
+    if (takeFreshPlan !== undefined && persistedBefore.length !== 0 && !preserveLegacyFallback) return;
     let synchronizationCompleted = false;
     if (synchronizeBeforeSearch) {
       synchronizationCompleted = await timed("repository-sync", () => synchronizeRepository({
@@ -1483,6 +1526,7 @@ export function registerT405ReviewContextsRuntime(
     assertDetectionCurrent();
     const resolver = new GitHubPullRequestContextResolver({
       chooseCandidate: async (candidates) => {
+        if (!synchronizeBeforeSearch) await validateExplicitOwner();
         const items = candidates.map((candidate) => ({
           label: `PR #${candidate.number}: ${candidate.title}`,
           description: `${candidate.state ?? "open"} · ${candidate.url}`,
@@ -1545,7 +1589,102 @@ export function registerT405ReviewContextsRuntime(
         assertDetectionCurrent();
       }
     }
+    const uniqueMatch = search.kind === "found" && search.candidates.length === 1 ? search.candidates[0] : undefined;
+    const freshCandidate = takeFreshPlan !== undefined && uniqueMatch !== undefined &&
+      (!preserveLegacyFallback || (persistedBefore.length === 0 && local.branch.kind === "branch" &&
+        observedTracking === localHead && branchTarget !== undefined && uniqueMatch.state === "open" &&
+        uniqueMatch.headSha === localHead && !currentPullRequestSelection.hasRepositoryPreference(local.repositoryId) &&
+        assertEditorOwner?.capturePublicationFence !== undefined));
+    if (freshCandidate) {
+      const matched = uniqueMatch;
+      if (preserveLegacyFallback) {
+        // An unverified active editor must not authorize a preview publication.
+        await assertEditorOwner?.capturePublicationFence?.(local.rootPath);
+      }
+      const state = pullRequestState(local.repositoryId, identity, matched);
+      const verifyPlanPublication = async (): Promise<() => void> => {
+        // Do not hold the review-state lease indefinitely during tab churn.
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          assertDetectionCurrent();
+          const editor = await assertEditorOwner?.capturePublicationFence?.(local.rootPath);
+          if (editor === undefined) throw new OperationCancelledError();
+          // The plan is keyed by the original canonical repo and effective
+          // Git upstream, not the repository first observed at write time.
+          await validateExplicitOwner(false, preserveLegacyFallback);
+          assertDetectionCurrent();
+          if (!editor.isCurrent()) continue;
+          return () => {
+            if (!editor.isCurrent()) throw new OperationCancelledError();
+            assertDetectionCurrent();
+          };
+        }
+        throw new OperationCancelledError();
+      };
+      const assertPlanOwner = async (): Promise<void> => (await verifyPlanPublication())();
+      takeFreshPlan({
+        rehydrateAfterPublication: preserveLegacyFallback,
+        ...(preserveLegacyFallback ? { pickerRepositoryRoot: local.rootPath } : {}),
+        snapshot: {
+          context: {
+            kind: "pull-request", label: "#" + matched.number, detail: matched.title,
+            baseRevision: matched.baseSha, headRevision: matched.headSha,
+            selection: {
+              kind: "pull-request", repositoryId: local.repositoryId, repositoryRoot: local.rootPath,
+              contextId: state.contextId, pullRequestNumber: matched.number, headRevision: matched.headSha,
+            },
+          },
+          progress: undefined,
+        },
+        validate: assertPlanOwner,
+        publish: async () => {
+          const current = gitContextResolver.resolve({
+            repositoryId: local.repositoryId, rootPath: local.rootPath, branch: local.branch, head: matched.headSha,
+          });
+          const settings = vscode.workspace.getConfiguration("reviewRange");
+          const prepared = await currentGlobalForNewPullRequest(
+            repository, current, gitContextRevisionMapper, resolveReviewRangeMappingOptions({
+              ignoreWhitespaceChanges: settings.get("ignoreWhitespaceChanges", false),
+              ignoreEolChanges: settings.get("ignoreEolChanges", false),
+            }), openedEncodingHints(local.rootPath),
+          );
+          await assertPlanOwner();
+          let rejectedOwner = false;
+          try {
+            await contextStateService.create({ contextState: state, globalState: prepared.nextGlobalState },
+              prepared.expectedGlobalState, signal, async () => {
+                try {
+                  const assertCurrent = await verifyPlanPublication();
+                  return () => {
+                    try { assertCurrent(); } catch (error) { rejectedOwner = true; throw error; }
+                  };
+                } catch (error) {
+                  rejectedOwner = true;
+                  throw error;
+                }
+              });
+          } catch (error) {
+            if (rejectedOwner) throw new OperationCancelledError();
+            throw error;
+          }
+          if (preserveLegacyFallback) {
+            (await verifyPlanPublication())();
+            await currentPullRequestSelection.select(local.repositoryId, localHead, state.contextId,
+              local.branch.kind === "branch" ? local.branch.fullRef : undefined);
+          }
+        },
+      });
+      reportDetection("refresh-request", "succeeded", { durationMs: Math.max(0, Date.now() - requestStartedAt) });
+      return;
+    }
+    if (takeFreshPlan !== undefined && !preserveLegacyFallback) return;
+    if (preserveLegacyFallback) assertEditorOwner?.restoreLegacyCancellation?.();
     const resolution = await resolver.resolveSearchResult(search);
+    assertDetectionCurrent();
+    // With nothing saved, synchronization is read-only; revalidation immediately below
+    // protects creation and the subsequent selection preference independently.
+    if (!synchronizeBeforeSearch && (persistedBefore.length !== 0 || resolution.kind !== "pull-request")) {
+      await validateExplicitOwner();
+    }
     assertDetectionCurrent();
     if (resolution.kind === "pull-request") {
       const state = pullRequestState(local.repositoryId, identity, resolution.pullRequest);
@@ -1571,7 +1710,8 @@ export function registerT405ReviewContextsRuntime(
               progress: undefined,
             },
           }, persistedBefore, signal, feedbackContext, lifecycleCache,
-          detectedPullRequest.headSha === localHead ? undefined : state.contextId));
+          detectedPullRequest.headSha === localHead ? undefined : state.contextId,
+          synchronizeBeforeSearch ? undefined : validateExplicitOwner));
           assertDetectionCurrent();
           existing = await timed("context-save", () => contextStateService.load(local.repositoryId, pullRequestIdentity(state)));
           assertDetectionCurrent();
@@ -1601,7 +1741,8 @@ export function registerT405ReviewContextsRuntime(
               context: { kind: "branch", label: "active", headRevision: localHead },
               progress: undefined,
             },
-          }, persistedBefore, signal, feedbackContext, lifecycleCache));
+          }, persistedBefore, signal, feedbackContext, lifecycleCache, undefined,
+          synchronizeBeforeSearch ? undefined : validateExplicitOwner));
           assertDetectionCurrent();
         }
         if (!synchronizationCompleted) {
@@ -1631,6 +1772,7 @@ export function registerT405ReviewContextsRuntime(
           }),
           openedEncodingHints(local.rootPath),
         ));
+        if (!synchronizeBeforeSearch) await validateExplicitOwner();
         assertDetectionCurrent();
         await timed("context-save", () => contextStateService.create(
           { contextState: state, globalState: preparedGlobal.nextGlobalState },
@@ -1638,6 +1780,7 @@ export function registerT405ReviewContextsRuntime(
           signal,
         ));
       }
+      if (!synchronizeBeforeSearch) await validateExplicitOwner();
       assertDetectionCurrent();
       await currentPullRequestSelection.select(
         local.repositoryId,
@@ -1658,9 +1801,11 @@ export function registerT405ReviewContextsRuntime(
     }
     reportDetection("refresh-request", "succeeded", { durationMs: Math.max(0, Date.now() - requestStartedAt) });
     } catch (error) {
-      reportDetection("refresh-request", signal?.aborted === true ? "cancelled" : "failed", {
+      const cancelled = signal?.aborted === true || error instanceof OperationCancelledError;
+      reportDetection("refresh-request", cancelled ? "cancelled" : "failed", {
         durationMs: Math.max(0, Date.now() - requestStartedAt),
-        reasonCode: signal?.aborted === true ? "superseded-by-newer-generation" : "refresh-failed",
+        reasonCode: signal?.aborted === true ? "superseded-by-newer-generation"
+          : cancelled ? "identity-changed" : "refresh-failed",
       });
       throw error;
     }
@@ -1669,7 +1814,9 @@ export function registerT405ReviewContextsRuntime(
   const preparePullRequestCandidateForExplicitContextSelection = async (
     signal?: AbortSignal,
     feedbackContext?: OperationFeedbackContext,
-  ): Promise<void> => {
+    assertEditorOwner?: CurrentContextEditorGuard,
+    offerPreview = false,
+  ): Promise<FreshPullRequestSelectionPlan | void> => {
     const isSelectionAborted = (): boolean => signal?.aborted === true;
     if (isSelectionAborted()) throw new DOMException("Current Context selection was superseded.", "AbortError");
     let local: LocalGitRepository;
@@ -1693,8 +1840,43 @@ export function registerT405ReviewContextsRuntime(
       currentPullRequestSelection.prefersBranch(local.repositoryId, local.head, local.branch.kind === "branch" ? local.branch.fullRef : undefined),
     );
     if (current !== undefined) return;
-    await detectPullRequest(local, feedbackContext, signal, false);
+    let plan: FreshPullRequestSelectionPlan | undefined;
+    let eligible = offerPreview && local.branch.kind === "branch" && persisted.length === 0 &&
+      !currentPullRequestSelection.hasRepositoryPreference(local.repositoryId) &&
+      assertEditorOwner?.capturePublicationFence !== undefined;
+    if (eligible) {
+      const candidates = await options.enumerateCurrentContexts(signal);
+      eligible = candidates.every(candidate => {
+        const owner = localOwner(candidate);
+        return owner === undefined || (owner.repositoryRoot === local.rootPath && owner.repositoryId === local.repositoryId);
+      });
+    }
+    if (eligible) {
+      try {
+        await assertEditorOwner?.capturePublicationFence?.(local.rootPath);
+      } catch (error) {
+        if (!(error instanceof OperationCancelledError) || assertEditorOwner?.hasMovedSinceStart?.() !== false) throw error;
+        eligible = false;
+      }
+    }
+    if (offerPreview && !eligible) assertEditorOwner?.restoreLegacyCancellation?.();
+    const takeFreshPlan = eligible ? (candidate: FreshPullRequestSelectionPlan) => { plan = candidate; } : undefined;
+    await detectPullRequest(local, feedbackContext, signal, false, assertEditorOwner, takeFreshPlan, eligible);
+    return plan;
   };
+
+  const discoverFreshPullRequest: NonNullable<RegisteredT405ReviewContextsRuntime["discoverFreshPullRequest"]> =
+    async (signal, feedbackContext, assertEditorOwner) => {
+      let local: LocalGitRepository;
+      try { local = await inspectActiveRepository(); } catch (error) {
+        if (error instanceof ReviewContextsRepositorySelectionCancelled) return undefined;
+        throw error;
+      }
+      if (local.head === undefined || local.remote === undefined || parseGitHubRemote(local.remote.rawUrl) === undefined) return undefined;
+      let plan: FreshPullRequestSelectionPlan | undefined;
+      await detectPullRequest(local, feedbackContext, signal, false, assertEditorOwner, (discovered) => { plan = discovered; });
+      return plan;
+    };
 
   let activeRedetection: {
     readonly requestHint: string | undefined;
@@ -1879,7 +2061,15 @@ export function registerT405ReviewContextsRuntime(
   return {
     ...registered,
     acceptCurrentContextPreparation: (selection) => source.acceptCurrentContextPreparation(selection),
-    preparePullRequestCandidateForExplicitContextSelection,
+    preparePullRequestCandidateForExplicitContextSelection: async (signal, feedback, guard) => {
+      await preparePullRequestCandidateForExplicitContextSelection(signal, feedback, guard);
+    },
+    prepareActivatedExplicitSelection: async (signal, feedback, guard) => {
+      const plan = await preparePullRequestCandidateForExplicitContextSelection(signal, feedback, guard, true);
+      if (plan === undefined) guard?.restoreLegacyCancellation?.();
+      return plan;
+    },
+    discoverFreshPullRequest,
     augmentCurrentContextCandidates: (localCandidates, signal, feedbackContext) =>
       source.augmentCurrentContextCandidates(localCandidates, signal,feedbackContext),
     getCancellationSnapshotForTest: async () => ({

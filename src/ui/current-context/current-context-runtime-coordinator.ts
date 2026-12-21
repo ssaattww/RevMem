@@ -11,7 +11,7 @@ import {
   type PullRequestRefreshTrigger,
   type PullRequestRefreshReasonCode,
 } from "../../application/operation-feedback/index";
-import type { CurrentContextRecomputeOptions } from "./current-context-runtime-composition";
+import type { CurrentContextRecomputeOptions, CurrentContextResolution } from "./current-context-runtime-composition";
 import type { CurrentContextUiSnapshot } from "./current-context-ui-controller";
 
 export interface CurrentContextDependentRefresher {
@@ -219,13 +219,14 @@ export class CurrentContextRuntimeCoordinator {
     return this.refresh(signal, feedbackContext, { allowInteraction: false }, "review-contexts-refresh");
   }
 
-  public async selectContext(signal?: AbortSignal, feedbackContext?: OperationFeedbackContext): Promise<void> {
+  public async selectContext(signal?: AbortSignal, feedbackContext?: OperationFeedbackContext,
+    resolve?: () => Promise<CurrentContextResolution>): Promise<void> {
     const context = this.createRefreshContext("current-context-selection", feedbackContext, signal);
     context.report("current-context", "started");
     context.report("repository-identity", "started");
     context.report("pr-acquisition", "started");
     try {
-      const selection = await this.controller.selectContext(context.signal, feedbackContext);
+      const selection = await this.controller.selectContext(context.signal, feedbackContext, resolve);
       if (signal?.aborted === true || context.generation !== this.generation) {
         context.report("current-context", "superseded", { reasonCode: "superseded" });
         context.report("repository-identity", "superseded", { reasonCode: "superseded" });
@@ -280,13 +281,13 @@ export class CurrentContextRuntimeCoordinator {
   }
 
   /** Clears Current Context and dependent PR state after an unprovable refresh. */
-  public async failClosed(): Promise<void> {
+  public async failClosed(reason?: Parameters<CurrentContextUiController["failClosed"]>[0]): Promise<void> {
     this.refreshCancellation?.abort();
     this.currentRefreshContext?.finishPendingStages("cancelled", "identity-changed");
     this.currentRefreshContext = undefined;
     this.activeCoalescedRefresh = undefined;
     this.generation += 1;
-    this.controller.failClosed();
+    this.controller.failClosed(reason);
     this.dependentRefresher.setSelectedContext?.(undefined);
     this.dependentRefresher.acceptCurrentContextPreparation?.(undefined);
     await this.dependentRefresher.clearPullRequestProgress?.();
