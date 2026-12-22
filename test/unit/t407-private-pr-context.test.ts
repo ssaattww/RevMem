@@ -106,6 +106,7 @@ const jsonResponse = (value: unknown): Response => new Response(JSON.stringify(v
 });
 
 const runScenario = async (options: {
+  readonly cacheWriteFailure?: boolean;
   readonly selectionFault?: "repository-context-catalog" | "repository-root-resolution" | "repository-unavailable";
   readonly privateApi: boolean;
   readonly interactiveSession: boolean;
@@ -390,6 +391,33 @@ const runScenario = async (options: {
         createEventId: () => "t407-event",
         appender: { append: async () => undefined },
       }),
+      ...(options.cacheWriteFailure ? {
+        createPullRequestCacheStorage: () => ({
+          read: async () => undefined,
+          write: async () => { throw Object.assign(new Error("cache persistence denied"), { code: "EACCES" }); },
+        }),
+        createPullRequestDiffAcquisition: () => ({
+          acquire: async (request: { readonly contextId: string; readonly number: number; readonly baseSha: string; readonly headSha: string }) => ({
+            kind: "acquired" as const,
+            source: "github-patch" as const,
+            snapshot: {
+              contextId: request.contextId,
+              baseSha: request.baseSha,
+              headSha: request.headSha,
+              originalDiffId: `${request.baseSha}..${request.headSha}`,
+              files: [],
+            },
+            metadata: {
+              number: request.number,
+              title: `test pull request ${request.number}`,
+              url: `https://github.com/example/private-context/pull/${request.number}`,
+              state: "open" as const,
+              baseSha: request.baseSha,
+              headSha: request.headSha,
+            },
+          }),
+        }),
+      } : {}),
     } as never);
 
     if (options.operation === "background") {
@@ -539,6 +567,21 @@ test("T407 public Current Context command uses the T305 factory to prepare a pri
   assert.equal(result.sessionRequests.filter((createIfNone) => createIfNone).length, 1, "the user command prompts once for the private session");
   assert.equal(result.searchRequestCount, 1, "the authenticated T405 search runs before candidate enumeration");
   assert.deepEqual([...result.currentContextQuickPickKinds].sort(), ["branch", "pull-request"], "the same Current Context Quick Pick receives the prepared PR candidate");
+});
+
+test("T407 cache persistence error does not discard the authenticated live Current Context candidate", async () => {
+  const result = await runScenario({
+    privateApi: true,
+    interactiveSession: true,
+    operation: "public-context",
+    cacheWriteFailure: true,
+  });
+  assert.equal(result.searchRequestCount, 1, "private API authentication succeeds before cache persistence fails");
+  assert.equal(result.candidates.some((candidate) => candidate.context.kind === "pull-request"), true,
+    "a failed optional cache write must not discard the already acquired exact live snapshot");
+  assert.doesNotMatch(result.operationLogs.map(formatOperationLogEntry).join("\n"), /cache persistence denied/u);
+  assert.ok(result.operationLogs.some((entry) => entry.event === "succeeded" && entry.label === "Current Contextを選択"),
+    "the owning Current Context selection remains successful when the optional cache write fails");
 });
 
 test("T407 public Current Context factory path preserves saved, background, and wrong-account private selection contracts", async () => {
