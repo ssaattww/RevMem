@@ -756,6 +756,8 @@ PR差分取得の優先順:
 
 認証tokenは永続化しない。未認証でもpublic repository APIを試す。rate limit、network、API障害時はlocal Gitまたはcacheへfallbackし、最後に成功した更新日時を表示する。
 
+Current Context のPR選択では、識別情報が一致するPR差分とメタデータを取得できれば、キャッシュへの書き込みに失敗しても取得結果を使う。`not-cached` は永続化の完了を確認できないことを示す。最新世代への切り替え後に後始末が失敗した場合、その世代は残り得る。一方、明示的なPRキャッシュ更新は、取り消されていなければ元の書き込み例外を返す。取り消しシグナルは保存方針にかかわらず優先し、任意保存でも実際の `DOMException` の `AbortError` は伝播する。外部例外が名乗る名前やその getter は取り消しの識別に使わない。
+
 ### 14.1 GitHub認証とPR再検出
 
 GitHub credentialの取得元はVS Code authentication APIのGitHub sessionだけとし、GitHub CLI、Git設定、環境変数、別processのcredentialを検索・転送してはならない。tokenは認証sessionから取得したrequest内だけで使用し、永続化、診断、表示へ出さない。
