@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
+import { stat } from "node:fs/promises";
 import path from "node:path";
 import test from "node:test";
 
 import { createNodeLocalGitAdapter } from "../../src/adapters/local-git/index";
 import {
   OperationFeedback,
+  formatOperationLogEntry,
+  withCurrentContextDiagnosticStep,
   type OperationFeedbackContext,
   type OperationFeedbackHost,
   type OperationLogEntry,
@@ -1037,3 +1040,76 @@ const createHost = (events: string[] = []): CurrentContextUiHost & {
     events.push("status:clear");
   }
 });
+
+for (const detailed of [false, true]) {
+  for (const stage of ["repository-root-resolution", "repository-context-catalog", "candidate-enumeration", "quick-pick", "post-picker-revalidation", "success", "cancelled"] as const) {
+    test("Issue142 explicit selection: " + stage + " detailed=" + detailed, async () => {
+      const logs: OperationLogEntry[] = [];
+      const host = { showBusy() {}, clearBusy() {}, appendLog(entry: OperationLogEntry) { logs.push(entry); }, revealLog() {}, isDetailedDiagnosticsEnabled: () => detailed };
+      const feedback = new OperationFeedback(host, () => 1);
+      const snapshot = branchSnapshot("main", "refs/heads/main");
+      const problem = Object.assign(new Error("invalid metadata Authorization: Bearer dummyPrivateValue", {
+        cause: new Error("catalog unavailable password=\"sample password\"") }), { code: "EACCES" });
+      let enumerations = 0;
+      const runtime = new CurrentContextRuntimeComposition(new CurrentContextCandidateSelection(), {
+        prepareExplicitSelection: async (_signal, ctx) => {
+          if (stage === "repository-root-resolution" || stage === "repository-context-catalog") {
+            await withCurrentContextDiagnosticStep(ctx, stage, () => { throw problem; });
+          }
+        },
+        enumerateCandidates: async () => {
+          enumerations += 1;
+          if ((stage === "candidate-enumeration" && enumerations === 1) || (stage === "post-picker-revalidation" && enumerations === 2)) throw problem;
+          return [snapshot];
+        },
+        requestSelection: async () => {
+          if (stage === "quick-pick") throw problem;
+          return stage === "cancelled" ? undefined : snapshot;
+        },
+        resolveFallback: async () => snapshot,
+      });
+      const run = feedback.run("Current Contextを選択", ctx => runtime.selectContext(undefined, ctx));
+      if (stage === "success" || stage === "cancelled") {
+        const result = await run;
+        assert.deepEqual(result, stage === "success" ? snapshot : { kind: "cancelled" });
+        assert.equal(enumerations, stage === "success" ? 2 : 1);
+        assert.equal(logs.some(e => e.selectionFailure !== undefined), false);
+        return;
+      }
+      await assert.rejects(run, error => error === problem);
+      const failures = logs.filter(e => e.event === "failed");
+      assert.equal(failures.length, 1);
+      assert.equal(failures[0]?.operationId, logs[0]?.operationId);
+      const output = formatOperationLogEntry(failures[0]!);
+      assert.equal(failures[0]?.selectionFailure, "stage=" + stage + " reason=EACCES");
+      assert.doesNotMatch(output, /invalid metadata|catalog unavailable/u);
+      assert.doesNotMatch(JSON.stringify(logs), /dummyPrivateValue|sample password/u);
+    });
+  }
+}
+
+for (const detailed of [false, true]) {
+  test("Issue142 does not expose filesystem paths or arbitrary dependency error text; detailed=" + detailed, async () => {
+    const logs: OperationLogEntry[] = [];
+    const host = { showBusy() {}, clearBusy() {}, appendLog(e: OperationLogEntry) { logs.push(e); }, revealLog() {}, isDetailedDiagnosticsEnabled: () => detailed };
+    const feedback = new OperationFeedback(host);
+    const missingPath = path.join(__filename, "..", "private-fixture-never-created", "confidential-source.ts");
+    const missing = await stat(missingPath).then(() => assert.fail("fixture must be absent"), err => err as NodeJS.ErrnoException);
+    assert.equal(missing.code, "ENOENT");
+    assert.ok(missing.message.includes("confidential-source.ts"));
+    for (const [error, reason] of [
+      [missing, "ENOENT"], [new Error("sensitive wrapper", { cause: missing }), "ENOENT"],
+      [Object.assign(new Error("sensitive source", { cause: "sensitive nested" }), { code: "sensitive arbitrary code" }), "unclassified"],
+      ["sensitive thrown value", "unclassified"],
+    ] as const) {
+      const start = logs.length;
+      await assert.rejects(feedback.run("Current Contextを選択", ctx => withCurrentContextDiagnosticStep(ctx, "quick-pick", () => { throw error; })), e => e === error);
+      const run = logs.slice(start);
+      const terminals = run.filter(e => ["failed", "cancelled", "succeeded"].includes(e.event));
+      assert.equal(terminals.length, 1);
+      assert.equal(terminals[0]?.event, "failed");
+      assert.equal(terminals[0]?.selectionFailure, "stage=quick-pick reason=" + reason);
+      assert.doesNotMatch(JSON.stringify(run) + run.map(formatOperationLogEntry).join("\n"), /sensitive|private-fixture|confidential-source/u);
+    }
+  });
+}

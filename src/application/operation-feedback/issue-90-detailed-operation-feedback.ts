@@ -225,7 +225,7 @@ export const reportActiveOperationDetail = (
 };
 
 export const formatOperationLogEntry = (entry: OperationLogEntry): string => {
-  if (entry.event === "refresh") return formatBaseOperationLogEntry(entry as BaseOperationLogEntry);
+  if (entry.event === "refresh" || (entry.event === "failed" && entry.selectionFailure !== undefined)) return formatBaseOperationLogEntry(entry as BaseOperationLogEntry);
   if (entry.event !== "detail" && entry.event !== "cancelled" && !detailedEntries.has(entry)) {
     return formatBaseOperationLogEntry(entry as BaseOperationLogEntry);
   }

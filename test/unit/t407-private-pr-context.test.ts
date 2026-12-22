@@ -106,6 +106,7 @@ const jsonResponse = (value: unknown): Response => new Response(JSON.stringify(v
 });
 
 const runScenario = async (options: {
+  readonly selectionFault?: "repository-context-catalog" | "repository-root-resolution";
   readonly privateApi: boolean;
   readonly interactiveSession: boolean;
   readonly multiplePullRequests?: boolean;
@@ -347,6 +348,10 @@ const runScenario = async (options: {
     const workspaceState = new MemoryMemento();
     const stateRepository = new FileSystemReviewStateRepository({ storageUris: { globalStorageUri: { fsPath: storageRoot } } });
     let reviewStateMutationCount = 0;
+    let armed = false;
+    const inject = (stage: typeof options.selectionFault): void => {
+      if (armed && options.selectionFault === stage) throw Object.assign(new Error("fixture read failed; password=dummyPrivate"), { code: "EACCES" });
+    };
     runtime = runtimeModule.registerT405ReviewContextsRuntime({
       context: {
         globalStorageUri: { fsPath: storageRoot },
@@ -355,7 +360,7 @@ const runScenario = async (options: {
         subscriptions,
       } as never,
       git: createNodeLocalGitAdapter(),
-      enumerateCurrentContexts: async () => [branch],
+      enumerateCurrentContexts: async () => { inject("repository-root-resolution"); return [branch]; },
       refreshDecorations: async () => undefined,
       refreshCurrentContext: async () => {
         candidates = await runtime!.augmentCurrentContextCandidates([branch]);
@@ -367,7 +372,7 @@ const runScenario = async (options: {
       reviewStateRepository: {
         load: (target: Parameters<typeof stateRepository.load>[0]) => stateRepository.load(target),
         loadGlobal: (target: Parameters<typeof stateRepository.loadGlobal>[0]) => stateRepository.loadGlobal(target),
-        listRepositoryContexts: (repository: Parameters<typeof stateRepository.listRepositoryContexts>[0]) => stateRepository.listRepositoryContexts(repository),
+        listRepositoryContexts: (repository: Parameters<typeof stateRepository.listRepositoryContexts>[0]) => { inject("repository-context-catalog"); return stateRepository.listRepositoryContexts(repository); },
         commit: async (transaction: Parameters<typeof stateRepository.commit>[0]) => {
           reviewStateMutationCount += 1;
           return stateRepository.commit(transaction);
@@ -425,8 +430,8 @@ const runScenario = async (options: {
       };
     } else if (options.operation === "public-context" || options.operation === "public-background") {
       const composition = t305Module.createT305CurrentContextRuntimeComposition(new CurrentContextCandidateSelection(), {
-        prepareExplicitSelection: (signal) => runtime!.preparePullRequestCandidateForExplicitContextSelection!(signal),
-        enumerateCandidates: (signal) => runtime!.augmentCurrentContextCandidates([branch], signal),
+        prepareExplicitSelection: (signal, ctx) => runtime!.preparePullRequestCandidateForExplicitContextSelection!(signal, ctx),
+        enumerateCandidates: (signal, ctx) => runtime!.augmentCurrentContextCandidates([branch], signal, ctx),
         resolveFallback: async (available) => available[0],
         requestSelection: (available) => fakeVscode.window.showQuickPick(
           available.map((snapshot) => ({ snapshot })),
@@ -437,7 +442,7 @@ const runScenario = async (options: {
         { subscriptions } as never,
         {
           recompute: (signal) => composition.recompute(signal),
-          selectContext: (signal) => composition.selectContext(signal),
+          selectContext: (signal, ctx) => composition.selectContext(signal, ctx),
           acceptRecomputed: (snapshot) => composition.acceptRecomputed(snapshot),
           acceptExplicit: (snapshot) => composition.acceptExplicit(snapshot),
         },
@@ -475,7 +480,9 @@ const runScenario = async (options: {
         };
       }
       if (options.operation === "public-context") {
+        armed = true;
         for (let count = 0; count < (options.publicCommandCount ?? 1); count += 1) await select();
+        armed = false;
       }
       candidates = await runtime.augmentCurrentContextCandidates([branch]);
     } else {
@@ -483,7 +490,8 @@ const runScenario = async (options: {
       assert.ok(redetect, `production PR redetect command must be registered; actual=${[...commands.keys()].join(",")}`);
       for (let count = 0; count < (options.redetectCount ?? 1); count += 1) await redetect();
     }
-    assert.deepEqual(errors, []);
+    if (options.selectionFault !== undefined) assert.equal(errors.length, 1);
+    else assert.deepEqual(errors, []);
     return {
       candidates,
       candidatesByRefresh,
@@ -721,3 +729,14 @@ test("T407 suite is wired into the required test:unit command", async () => {
   };
   assert.match(packageJson.scripts["test:unit"], /test-dist\/test\/unit\/t407-private-pr-context\.test\.js/);
 });
+
+for (const stage of ["repository-context-catalog", "repository-root-resolution"] as const) {
+  test("Issue142 registered command reports first failing " + stage, async () => {
+    const result = await runScenario({operation: "public-context", privateApi: true, interactiveSession: true, selectionFault: stage});
+    const terminal = result.operationLogs.filter(e => e.event === "failed" && e.selectionFailure !== undefined);
+    assert.equal(terminal.length, 1);
+    assert.equal(terminal[0]?.label, "Current Contextを選択");
+    assert.equal(terminal[0]?.selectionFailure, "stage=" + stage + " reason=EACCES");
+    assert.doesNotMatch(JSON.stringify(result.operationLogs), /dummyPrivate/u);
+  });
+}

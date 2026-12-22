@@ -55,6 +55,7 @@ import {
   type PullRequestRemoteDataPort,
 } from "../../application/github-pr-diff/index";
 import {
+  withCurrentContextDiagnosticStep,
   reportActiveOperationProgress,
   reportActivePullRequestRefresh,
   reportActiveStorageLockDiagnostic,
@@ -1674,7 +1675,7 @@ export function registerT405ReviewContextsRuntime(
     if (isSelectionAborted()) throw new DOMException("Current Context selection was superseded.", "AbortError");
     let local: LocalGitRepository;
     try {
-      local = await inspectActiveRepository();
+      local = await withCurrentContextDiagnosticStep(feedbackContext, "repository-root-resolution", inspectActiveRepository);
     } catch (error) {
       if (error instanceof ReviewContextsRepositorySelectionCancelled) return;
       throw error;
@@ -1684,7 +1685,7 @@ export function registerT405ReviewContextsRuntime(
     if (identity === undefined) return;
     const pullRequestSynchronizationRevision = await options.git.resolveIdentityRemoteTrackingRevision(local, signal) ?? local.head;
     if (isSelectionAborted()) throw new DOMException("Current Context selection was superseded.", "AbortError");
-    const persisted = await repository.listRepositoryContexts(local.repositoryId);
+    const persisted = await withCurrentContextDiagnosticStep(feedbackContext, "repository-context-catalog", () => repository.listRepositoryContexts(local.repositoryId));
     const current = findCurrentPullRequestContext(
       persisted,
       local.repositoryId,

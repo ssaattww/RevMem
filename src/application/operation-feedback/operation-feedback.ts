@@ -102,6 +102,8 @@ export interface PullRequestRefreshDiagnostic {
 
 /** One source-content-free diagnostic entry for an extension operation. */
 export interface OperationLogEntry {
+  /** Sanitized local Output evidence for the first failed explicit-selection step. */
+  readonly selectionFailure?: string;
   /** UTC timestamp for the lifecycle event. */
   readonly timestamp: string;
   /** Generic operation label suitable for status and diagnostic output. */
@@ -205,7 +207,22 @@ export class OperationCancelledError extends Error {
   }
 }
 
+export type CurrentContextSelectionStep = "selection-preparation" | "candidate-enumeration" | "quick-pick" | "post-picker-revalidation" | "repository-context-catalog" | "repository-root-resolution";
+
+/** Preserve the original error and control flow; record only the innermost failing step. */
+export const withCurrentContextDiagnosticStep = async <T>(
+  context: OperationFeedbackContext | undefined, step: CurrentContextSelectionStep, run: () => T | Promise<T>,
+): Promise<T> => {
+  try {
+    return await run();
+  } catch (error) {
+    context?.owner.noteSelectionFailure(context, step, error);
+    throw error;
+  }
+};
+
 interface ActiveOperation {
+  selectionFailure?: { step: CurrentContextSelectionStep; error: unknown };
   readonly id: number;
   readonly label: string;
   readonly startedAt: number;
@@ -642,6 +659,20 @@ const formatOperationDiagnostic = (diagnostic: OperationDiagnostic): string => {
   return `${diagnostic.code} attempts=${attempts.length === 0 ? "none" : attempts.join(" -> ")}; final=${finalAttempt}${omitted}`;
 };
 
+// Never copy exception messages: even ordinary filesystem errors contain private paths.
+const formatSelectionFailure = (step: CurrentContextSelectionStep, error: unknown): string => {
+  const ownData = (value: unknown, key: string): unknown => {
+    if (typeof value !== "object" || value === null) return undefined;
+    try { return Object.getOwnPropertyDescriptor(value, key)?.value; } catch { return undefined; }
+  };
+  const codeOf = (value: unknown): string | undefined => {
+    const code = ownData(value, "code");
+    return typeof code === "string" && SAFE_ERROR_CODES.has(code) ? code : undefined;
+  };
+  const code = codeOf(error) ?? codeOf(ownData(error, "cause"));
+  return "stage=" + step + " reason=" + (code ?? "unclassified");
+};
+
 const sanitizedFailureMessage = (error: unknown): string => {
   const identity = errorIdentity(error);
   const globalDiagnostic = identity === undefined ? undefined : globalUnderstandingFailureDiagnostics.get(identity);
@@ -791,6 +822,14 @@ export class OperationFeedback {
     }
   }
 
+  public noteSelectionFailure(context: OperationFeedbackContext, step: CurrentContextSelectionStep, error: unknown): void {
+    if (context.owner !== this) return;
+    const active = this.active.find((candidate) => candidate.id === context.id);
+    if (active !== undefined && (active.selectionFailure === undefined || !Object.is(active.selectionFailure.error, error))) {
+      active.selectionFailure = { step, error };
+    }
+  }
+
   /** Registers operation-local cleanup that runs after success, failure, or cancellation. */
   public onOperationFinished(context: OperationFeedbackContext, listener: () => void): void {
     if (context.owner !== this || !this.active.some((operation) => operation.id === context.id)) {
@@ -927,10 +966,12 @@ export class OperationFeedback {
     durationMs?: number,
     operationId?: number,
   ): void {
+    const failure = this.active.find((candidate) => candidate.id === operationId)?.selectionFailure;
     this.host.appendLog({
       timestamp: new Date(timestamp).toISOString(),
       label,
       event: "failed",
+      ...(failure !== undefined && Object.is(failure.error, error) ? { selectionFailure: formatSelectionFailure(failure.step, error) } : {}),
       ...(operationId === undefined ? {} : { operationId }),
       ...(durationMs === undefined ? {} : { durationMs }),
       ...failureDetails(error)
@@ -988,7 +1029,7 @@ export const formatOperationLogEntry = (entry: OperationLogEntry): string => {
       (refresh.reasonCode === undefined ? "" : ` reason=${refresh.reasonCode}`);
   return boundedSingleLine(
     `[${entry.timestamp}] ${stage}${operation} ${boundedSingleLine(entry.label, MAX_OPERATION_LABEL_LENGTH)}` +
-    `${progress}${duration}${refreshDetails}${error}${failureCategory}`,
+    `${progress}${duration}${refreshDetails}${entry.selectionFailure === undefined ? "" : ` ${entry.selectionFailure}`}${error}${failureCategory}`,
   );
 };
 
