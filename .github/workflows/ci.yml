@@ -136,6 +136,9 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           path: test-output/user-validation/
+      - name: Verify Global layer across two ordinary VS Code processes (Issue 103)
+        if: github.event_name == 'pull_request' && success()
+        run: node tools/run-ci-command.mjs test-global-layer-normal-restart xvfb-run -a bash test/vscode/normal-restart.sh test-output/ci/global-layer-restart.jsonl
       - name: Collect failure context
         if: failure()
         run: |
