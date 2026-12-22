@@ -725,3 +725,5 @@
 ## 次回開始時の選択
 
 T610の独立final reviewとattestationを完了し、report-only最終HEADのexact-head CI後にPR #83をsquash mergeする。その後T608へ進む。
+
+- #142／#143 局所診断の独立指摘フォロー：技術版 `71c10971` で扱い済み失敗・sink障害を検証。原例外の未知メッセージ／stackのP0は未解決、旧予約維持、正式closureは未実施。[通常記録](../reports/issue-142-selection-safe-diagnostics-normal-20261222.md)。
