@@ -2,6 +2,11 @@
 
 > 更新ルール: このファイルは `task-breakdown-planner`、`task-consistency-manager`、または `progress-sync-manager` を通してのみ更新する。
 
+## Issue #103 / PR #150：通常終了後の表示選択（2026-12-23）
+
+- 通常検証・通常技術レビュー完了：1b342b22 の Ubuntu PR CI で別プロセスの復元と設定ファイル不変を確認。R103-N1 解消、必須0件。[通常レビューと検証結果](../reports/issue-103-pr150-normal-restart-20261223.md)。
+- 次は記録差分を同じ通常担当が確認し、別担当が独立最終レビューを行う。新しい独立判定・本人のマージ承認は未取得。
+
 ## Issue #146 PR #145 比較元不一致（2026-11-27）
 
 - I146-IMPL / I146-NORMAL-VERIFY (P4, S): 実装・対象回帰・通常再レビュー完了。technical_head `250d667b8d0e830632d047dbdcdfe4968418b82c`、対象101/101、通常再レビュー前回必須1件解消・新規必須0件（親担当提供）、自動push/PR CI 45962097811/45962103916 success。通常工程統合記録: [issue-146-pr145-normal-consolidated-20261127.md](../reports/issue-146-pr145-normal-consolidated-20261127.md)。記録HEAD `eda5220fd9e5151481e5f6c73e4a61063a3d1fce` の自動CI両方success。親判断: Skill変更不要、実装回帰として通常工程で閉鎖。所定検証構成は同技術HEAD CIで確認済み（ローカル一括全gateは未再実行）。通常引継ぎ記録追補commit_pending、後続HEADは外部引継ぎ。
