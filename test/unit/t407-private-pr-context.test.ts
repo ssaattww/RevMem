@@ -9,7 +9,7 @@ import test from "node:test";
 
 import { createNodeLocalGitAdapter } from "../../src/adapters/local-git/index.js";
 import { FileSystemReviewStateRepository } from "../../src/adapters/state-repository/index.js";
-import { OperationFeedback, setActiveOperationFeedback, type OperationFeedbackHost, type OperationLogEntry } from "../../src/application/operation-feedback/index.js";
+import { OperationFeedback, formatOperationLogEntry, setActiveOperationFeedback, type OperationFeedbackHost, type OperationLogEntry } from "../../src/application/operation-feedback/index.js";
 import { ReviewHistoryRecorder } from "../../src/application/review-history/index.js";
 import { CurrentContextCandidateSelection, type CurrentContextUiSnapshot } from "../../src/ui/current-context/index.js";
 
@@ -106,7 +106,7 @@ const jsonResponse = (value: unknown): Response => new Response(JSON.stringify(v
 });
 
 const runScenario = async (options: {
-  readonly selectionFault?: "repository-context-catalog" | "repository-root-resolution";
+  readonly selectionFault?: "repository-context-catalog" | "repository-root-resolution" | "repository-unavailable";
   readonly privateApi: boolean;
   readonly interactiveSession: boolean;
   readonly multiplePullRequests?: boolean;
@@ -196,6 +196,8 @@ const runScenario = async (options: {
     const pullRequestNumbers = options.multiplePullRequests ? [77, 78] : [77];
     let sessionCreated = false;
     let sessionPreferenceCleared = false;
+    let armed = false;
+    const repositoryUnavailable = (): boolean => armed && options.selectionFault === "repository-unavailable";
     const fakeVscode = {
       EventEmitter: FakeEventEmitter,
       CancellationTokenSource: FakeCancellationTokenSource,
@@ -265,7 +267,9 @@ const runScenario = async (options: {
       workspace: {
         getConfiguration: () => ({ get: () => undefined }),
         textDocuments: [],
-        workspaceFolders: [{ uri: { scheme: "file", authority: "", fsPath: repositoryRoot, query: "", fragment: "" } }],
+        get workspaceFolders() {
+          return [{ uri: { scheme: "file", authority: "", fsPath: repositoryUnavailable() ? temporaryRoot : repositoryRoot, query: "", fragment: "" } }];
+        },
       },
       authentication: {
         getSession: async (
@@ -348,7 +352,6 @@ const runScenario = async (options: {
     const workspaceState = new MemoryMemento();
     const stateRepository = new FileSystemReviewStateRepository({ storageUris: { globalStorageUri: { fsPath: storageRoot } } });
     let reviewStateMutationCount = 0;
-    let armed = false;
     const inject = (stage: typeof options.selectionFault): void => {
       if (armed && options.selectionFault === stage) throw Object.assign(new Error("fixture read failed; password=dummyPrivate"), { code: "EACCES" });
     };
@@ -360,7 +363,7 @@ const runScenario = async (options: {
         subscriptions,
       } as never,
       git: createNodeLocalGitAdapter(),
-      enumerateCurrentContexts: async () => { inject("repository-root-resolution"); return [branch]; },
+      enumerateCurrentContexts: async () => { inject("repository-root-resolution"); return repositoryUnavailable() ? [] : [branch]; },
       refreshDecorations: async () => undefined,
       refreshCurrentContext: async () => {
         candidates = await runtime!.augmentCurrentContextCandidates([branch]);
@@ -490,7 +493,9 @@ const runScenario = async (options: {
       assert.ok(redetect, `production PR redetect command must be registered; actual=${[...commands.keys()].join(",")}`);
       for (let count = 0; count < (options.redetectCount ?? 1); count += 1) await redetect();
     }
-    if (options.selectionFault !== undefined) assert.equal(errors.length, 1);
+    if (options.selectionFault === "repository-unavailable") {
+      assert.deepEqual(errors, ["操作を完了できませんでした。詳細は Review Range Output を確認してください。"]);
+    } else if (options.selectionFault !== undefined) assert.equal(errors.length, 1);
     else assert.deepEqual(errors, []);
     return {
       candidates,
@@ -740,6 +745,26 @@ for (const stage of ["repository-context-catalog", "repository-root-resolution"]
     assert.doesNotMatch(JSON.stringify(result.operationLogs), /dummyPrivate/u);
   });
 }
+
+test("Issue142 registered selection reports the product-owned no-repository failure without identity data", async () => {
+  const result = await runScenario({
+    operation: "public-context",
+    privateApi: true,
+    interactiveSession: true,
+    selectionFault: "repository-unavailable",
+  });
+  const start = result.operationLogs.find(e => e.label === "Current Contextを選択" && e.event === "started");
+  assert.ok(start?.operationId);
+  const terminal = result.operationLogs.filter(e => e.operationId === start.operationId && ["failed", "succeeded", "cancelled"].includes(e.event));
+  assert.deepEqual(terminal.map(e => e.event), ["failed"]);
+  const failure = terminal[0]!;
+  assert.equal(failure.selectionFailure, "stage=repository-root-resolution reason=REVIEW_CONTEXTS_REPOSITORY_UNAVAILABLE");
+  assert.equal(failure.failureCategory, "permanent");
+  const output = formatOperationLogEntry(failure);
+  assert.match(output, /Review Contexts repository is unavailable\. origin=review-contexts\.resolve-repository/u);
+  assert.match(output, /callChain=selectContext>selection-preparation>repository-root-resolution cause=none/u);
+  assert.doesNotMatch(output, /revmem-t407-private-context-|github\.com|details were redacted/u);
+});
 
 test("Issue142 handled private search failure correlates the selection stage and reason on its original terminal", async () => {
   const result = await runScenario({ privateApi:true, interactiveSession:true, wrongPreferredSession:true, retryFails:true, operation:"public-context" });

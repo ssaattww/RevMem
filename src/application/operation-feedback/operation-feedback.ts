@@ -685,16 +685,36 @@ const selectionCodeDescriptions: Readonly<Record<string, string>> = {
   EIO: "Input/output failure.", EBUSY: "Resource busy.", ENOSPC: "No space left.",
 };
 
+const repositoryUnavailableDiagnostic = Object.freeze({
+  code: "REVIEW_CONTEXTS_REPOSITORY_UNAVAILABLE",
+  origin: "review-contexts.resolve-repository",
+  message: "Review Contexts repository is unavailable.",
+});
+const repositoryUnavailableErrors = new WeakSet<object>();
+
+/** Creates the fixed failure at its producer without retaining any repository identity. */
+export const createReviewContextsRepositoryUnavailableError = (): Error => {
+  const error = new Error(repositoryUnavailableDiagnostic.message);
+  repositoryUnavailableErrors.add(error);
+  return error;
+};
+
 const selectionDetails = ({step, callers, error}: NonNullable<ActiveOperation["selectionFailure"]>) => {
   const cause = ownData(error, "cause");
-  const code = selectionCode(error) ?? selectionCode(cause) ?? "unclassified";
+  const known = typeof error === "object" && error !== null && repositoryUnavailableErrors.has(error)
+    ? repositoryUnavailableDiagnostic
+    : undefined;
+  const code = known?.code ?? selectionCode(error) ?? selectionCode(cause) ?? "unclassified";
+  const explanation = known === undefined
+    ? selectionStepSummary[step] + (selectionCodeDescriptions[code] ? " " + selectionCodeDescriptions[code] : "")
+    : `${known.message} origin=${known.origin}`;
   // This is the observed operation call chain, not an OS/JS stack trace.
   const path = ["selectContext", ...callers.slice().reverse(), step].join(">");
   const causeKind = cause === undefined ? "none" : cause === error ? "cycle" : selectionCode(cause) ?? "unclassified";
   const structured = error instanceof OperationDiagnosticError ? formatOperationDiagnostic(error.diagnostic) : undefined;
   return {
     selectionFailure: "stage=" + step + " reason=" + code,
-    message: selectionStepSummary[step] + (selectionCodeDescriptions[code] ? " " + selectionCodeDescriptions[code] : "") + " callChain=" + path + " cause=" + causeKind + (structured ? " " + structured : ""),
+    message: explanation + " callChain=" + path + " cause=" + causeKind + (structured ? " " + structured : ""),
   };
 };
 

@@ -1097,10 +1097,22 @@ for (const detailed of [false, true]) {
     const missing = await stat(missingPath).then(() => assert.fail("fixture must be absent"), err => err as NodeJS.ErrnoException);
     assert.equal(missing.code, "ENOENT");
     assert.ok(missing.message.includes("confidential-source.ts"));
+    let privateReads = 0;
+    const getPrivate = (): never => {
+      privateReads += 1;
+      throw new Error("sensitive getter");
+    };
+    const forged = Object.defineProperties(new Error("Review Contexts repository is unavailable."), {
+      code: { value: "REVIEW_CONTEXTS_REPOSITORY_UNAVAILABLE" },
+      origin: { value: "review-contexts.resolve-repository" },
+      stack: { get: getPrivate },
+      message: { get: getPrivate },
+      cause: { get: getPrivate },
+    });
     for (const [error, reason] of [
       [missing, "ENOENT"], [new Error("sensitive wrapper", { cause: missing }), "ENOENT"],
       [Object.assign(new Error("sensitive source", { cause: "sensitive nested" }), { code: "sensitive arbitrary code" }), "unclassified"],
-      ["sensitive thrown value", "unclassified"],
+      ["sensitive thrown value", "unclassified"], [forged, "unclassified"],
     ] as const) {
       const start = logs.length;
       await assert.rejects(feedback.run("Current Contextを選択", ctx => withCurrentContextDiagnosticStep(ctx, "quick-pick", () => { throw error; })), e => e === error);
@@ -1109,8 +1121,9 @@ for (const detailed of [false, true]) {
       assert.equal(terminals.length, 1);
       assert.equal(terminals[0]?.event, "failed");
       assert.equal(terminals[0]?.selectionFailure, "stage=quick-pick reason=" + reason);
-      assert.doesNotMatch(JSON.stringify(run) + run.map(formatOperationLogEntry).join("\n"), /sensitive|private-fixture|confidential-source/u);
+      assert.doesNotMatch(JSON.stringify(run) + run.map(formatOperationLogEntry).join("\n"), /sensitive|private-fixture|confidential-source|origin=review-contexts\.resolve-repository/u);
     }
+    assert.equal(privateReads, 0);
   });
 }
 
