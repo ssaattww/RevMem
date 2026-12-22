@@ -12,6 +12,7 @@ import type { ReviewRangeExtensionTestApi } from "../../../src/extension";
 
 interface ExplicitPrHostApi extends ReviewRangeExtensionTestApi {
   drainCurrentContextStartupForTest(): Promise<void>;
+  getCurrentContextTreeItemsForTest(): readonly vscode.TreeItem[];
   getCurrentContextSelectionRequestCountForTest(): number;
   getCurrentContextCancellationSnapshotForTest(): { readonly selectedContext: string | undefined };
   setCurrentContextSelectionForTest(choice: "first"): void;
@@ -132,9 +133,15 @@ export async function run(): Promise<void> {
     assert.deepEqual(JSON.parse(selectedContext), {
       kind: "pull-request", repositoryId, repositoryRoot: root, contextId, pullRequestNumber: 52, headRevision: head
     } satisfies SelectedReviewContext);
-    assert.ok(api.getActivePullRequestProgressTreeForTest().some(({ openTarget }) =>
+    const progress = api.getActivePullRequestProgressTreeForTest().find(({ openTarget }) =>
       openTarget.contextId === contextId && openTarget.baseSha === base &&
-      openTarget.headSha === head && openTarget.originalDiffId.length > 0));
+      openTarget.headSha === head && openTarget.originalDiffId.length > 0);
+    assert.ok(progress, "PR Progress must contain the selected PR");
+    const rows = api.getCurrentContextTreeItemsForTest().map(({ label, contextValue }) => ({ label, contextValue }));
+    assert.deepEqual(rows, [{ label: "PR #52", contextValue: "reviewRange.currentContext" }]);
+    console.log("explicit-pr-tab-switch/current-context", JSON.stringify({
+      savedPr: saved?.contextState.pullRequest?.number, progressContextId: progress.openTarget.contextId, rows
+    }));
   } finally {
     returnList.release();
     globalThis.fetch = originalFetch;

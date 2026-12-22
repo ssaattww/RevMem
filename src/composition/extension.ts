@@ -877,7 +877,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<unknow
       await vscode.window.showErrorMessage(
         `現在のレビューコンテキストを更新できませんでした: ${error instanceof Error ? error.message : String(error)}`
       );
-    }
+    },
+    context.extensionMode === vscode.ExtensionMode.Test
   );
 
   let testReviewContextsRepositorySelection: "cancel" | "stale" | undefined;
@@ -1169,6 +1170,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<unknow
             contextId: testPullRequestRuntimeTarget.contextId
           }),
       drainCurrentContextStartupForTest: () => currentContextRuntime.startupRefresh,
+      getCurrentContextTreeItemsForTest: currentContextRuntime.getTreeItemsForTest,
       getLocalCurrentContextCandidatesForTest: () => enumerateLocalContexts(),
       /** Test-mode T610 drain for non-blocking activation startup Global work. */
       drainStartupGlobalUnderstandingForTest: () => testStartupGlobalUnderstanding,

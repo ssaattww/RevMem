@@ -74,13 +74,16 @@ export interface RegisteredCurrentContextRuntime extends vscode.Disposable {
   readonly startupRefresh: Promise<void>;
   refresh(): Promise<void>;
   refreshFromReviewContexts(feedbackContext?: OperationFeedbackContext): Promise<void>;
+  /** 登録済みの提供元が返す表示項目をTest modeで読み取ります。 */
+  getTreeItemsForTest?(): readonly vscode.TreeItem[];
 }
 
 export const registerCurrentContextRuntime = (
   context: vscode.ExtensionContext,
   source: CurrentContextRuntimeSource,
   dependentRefresher: CurrentContextDependentRefresher,
-  reportRefreshError: (error: unknown) => void | Promise<void>
+  reportRefreshError: (error: unknown) => void | Promise<void>,
+  exposeTreeItemsForTest = false
 ): RegisteredCurrentContextRuntime => {
   const tree = new CurrentContextTreeDataProvider();
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 100);
@@ -315,6 +318,9 @@ export const registerCurrentContextRuntime = (
     refresh: () => runRefresh({ allowInteraction: true }, "current-context-refresh"),
     refreshFromReviewContexts: (feedbackContext) =>
       runRefresh({ allowInteraction: false }, "review-contexts-refresh", feedbackContext),
+    ...(exposeTreeItemsForTest ? {
+      getTreeItemsForTest: () => tree.getChildren().map((item) => tree.getTreeItem(item))
+    } : {}),
     dispose: () => {
       currentCancellation?.abort();
       for (const registration of registrations) {
