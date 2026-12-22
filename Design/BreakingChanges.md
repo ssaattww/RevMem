@@ -1,5 +1,9 @@
 # Breaking Changes
 
+## 2026-12-22 — Issue #14 確認済み行のガターアイコン
+
+`reviewRange.showGutterIcon` の既定値を `false` に変更した。設定を省略していた場合も、背景とホバーで確認済み行を確認できる。以前と同じアイコン表示にするには `true` を明示する。
+
 ## 2026-10-09 — Issue139 PR検索境界
 
 `GitHubPullRequestSearchPort.findOpenByHead` は `findByHead` へ変更した。

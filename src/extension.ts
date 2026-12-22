@@ -28,6 +28,7 @@ import {
   DEFAULT_MAX_SNAPSHOT_FILE_SIZE_BYTES,
   resolveConfiguredNonGitSnapshotLimits
 } from "./application/non-git-snapshots/non-git-snapshot-settings";
+import { DEFAULT_REVIEW_RANGE_CONFIGURATION } from "./application/configuration/index";
 import { readReviewRangeMappingOptions } from "./application/configuration/review-range-mapping-options";
 import {
   createNormalEditorDecorationModelIncrementally,
@@ -259,7 +260,7 @@ const readDecorationSettings = (): NormalEditorDecorationSettings => {
   const configuration = vscode.workspace.getConfiguration("reviewRange");
   return {
     showGlobalReviewed: configuration.get("showGlobalReviewed", true),
-    showGutterIcon: configuration.get("showGutterIcon", true),
+    showGutterIcon: configuration.get("showGutterIcon", DEFAULT_REVIEW_RANGE_CONFIGURATION.showGutterIcon),
     showOverviewRuler: configuration.get("showOverviewRuler", false)
   };
 };

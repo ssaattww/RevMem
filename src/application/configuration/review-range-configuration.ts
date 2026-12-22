@@ -118,7 +118,7 @@ export const DEFAULT_REVIEW_RANGE_CONFIGURATION: Readonly<ReviewRangeConfigurati
   showGlobalReviewed: true,
   ignoreWhitespaceChanges: false,
   ignoreEolChanges: false,
-  showGutterIcon: true,
+  showGutterIcon: false,
   showOverviewRuler: false,
   exclude: [
     "**/.git/**",

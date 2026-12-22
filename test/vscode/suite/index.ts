@@ -13,7 +13,7 @@ const expectedCommandIds = [
 
 const expectedDecorationDefaults = {
   "reviewRange.showGlobalReviewed": true,
-  "reviewRange.showGutterIcon": true,
+  "reviewRange.showGutterIcon": false,
   "reviewRange.showOverviewRuler": false
 } as const;
 
