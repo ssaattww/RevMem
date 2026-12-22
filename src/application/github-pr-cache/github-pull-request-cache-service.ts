@@ -21,6 +21,16 @@ import type {
 } from "./contracts";
 import type { OperationFeedbackContext } from "../operation-feedback/index";
 
+// The DOMException prototype getter reads its internal name, not a getter on the thrown value.
+const domExceptionName = Object.getOwnPropertyDescriptor(DOMException.prototype, "name")?.get;
+const isStorageAbort = (error: unknown): boolean => {
+  try {
+    return domExceptionName?.call(error) === "AbortError";
+  } catch {
+    return false; // Not a branded DOMException.
+  }
+};
+
 const isOfflineFailure = (attempt: PullRequestDiffAcquisitionAttempt): boolean =>
   attempt.reason === "rate-limit" || attempt.reason === "network";
 
@@ -213,8 +223,7 @@ export class GitHubPullRequestCacheService {
       await this.storage.write(entry, feedbackContext, signal);
     } catch (error) {
       if (signal?.aborted === true) throw new DOMException("PR cache publication was superseded.", "AbortError");
-      if (typeof error === "object" && error !== null && "name" in error && error.name === "AbortError") throw error;
-      if (writeFailurePolicy === "throw") throw error;
+      if (writeFailurePolicy === "throw" || isStorageAbort(error)) throw error;
       return {
         ...live,
         snapshot: cloneGitHubPullRequestDiffSnapshot(live.snapshot, false),

@@ -527,3 +527,40 @@ test("optional cache failure preserves exact live content without evaluating pri
   await assert.rejects(service.publish(request, live), (caught: unknown) => caught === opaque);
   assert.equal(reads, 0);
 });
+
+for (const policy of ["throw", "preserve-live"] as const) {
+  test(`cache publication (${policy}) never evaluates the thrown value's name getter`, async () => {
+    let reads = 0;
+    const unknownFailure = { get name(): string { ++reads; throw new Error("name read"); } };
+    const service = new GitHubPullRequestCacheService({
+      acquisition: new MutableAcquisition(),
+      storage: { read: async () => undefined, write: async () => { throw unknownFailure; } },
+      freshnessMs: 60_000, now: fixedDate(1_000),
+    });
+    const live = await service.acquireRead(request);
+    const actual = await service.publish(request, live, undefined, undefined, policy).then(v => v, (e: unknown) => e);
+    assert.equal(reads, 0);
+    if (policy === "throw") assert.strictEqual(actual, unknownFailure);
+    else assert.deepEqual(actual, live);
+  });
+}
+
+test("optional cache write recognizes only a genuine AbortError without consulting its public name", async () => {
+  const abort = new DOMException("cancelled", "AbortError");
+  let reads = 0;
+  Object.defineProperty(abort, "name", { get() { ++reads; throw new Error("name read"); } });
+  const other = new DOMException("not cancellation", "InvalidStateError");
+  Object.defineProperty(other, "name", { value: "AbortError" });
+  for (const failure of [abort, other, { name: "AbortError" }, Object.create(DOMException.prototype) as object]) {
+    const service = new GitHubPullRequestCacheService({
+      acquisition: new MutableAcquisition(),
+      storage: { read: async () => undefined, write: async () => { throw failure; } },
+      freshnessMs: 60_000, now: fixedDate(1_000),
+    });
+    const live = await service.acquireRead(request);
+    const actual = await service.publish(request, live, undefined, undefined, "preserve-live").then(v => v, (e: unknown) => e);
+    assert.equal(reads, 0);
+    if (failure === abort) assert.strictEqual(actual, abort);
+    else assert.deepEqual(actual, live);
+  }
+});
