@@ -169,7 +169,7 @@ PR Progress と Global Understanding は同じ除外設定 `reviewRange.exclude`
 | `reviewRange.showGlobalReviewed` | `true` | Global 確認済み範囲を通常エディタへ重ねて表示します。 |
 | `reviewRange.ignoreWhitespaceChanges` | `false` | 空白だけの編集を確認済み範囲の追従で無視します。 |
 | `reviewRange.ignoreEolChanges` | `false` | 改行コードだけの編集を確認済み範囲の追従で無視します。 |
-| `reviewRange.showGutterIcon` | `true` | 確認済み行のガターアイコンを表示します。 |
+| `reviewRange.showGutterIcon` | `false` | 確認済み行のガターアイコンを表示します。 |
 | `reviewRange.showOverviewRuler` | `false` | 確認済み範囲を Overview Ruler に表示します。 |
 | `reviewRange.diagnostics.detailed` | `false` | 詳細診断を有効にし、再計算理由・処理段階を Review Range Output と進捗 tooltip へ表示します。通常・詳細のいずれも対象ファイル名/パスは出力しません。 |
 | `reviewRange.exclude` | `**/.git/**`、`**/node_modules/**`、`**/bin/**`、`**/obj/**`、`**/dist/**`、`**/build/**` | PR 進捗と Global 理解率の集計対象から除外する glob 配列です。有効な配列は既定値を上書きし、空配列では binary と `.git` 以外を再包含します。 |
@@ -180,6 +180,7 @@ PR Progress と Global Understanding は同じ除外設定 `reviewRange.exclude`
 
 ## 現在の制限
 
+- `reviewRange.showGutterIcon` を有効にすると、確認済み行のガターをクリックしても、ブレークポイントを追加できない場合があります。背景とホバーでの確認済み表示は、アイコンを無効にしても使えます。
 - untitled editor は確認対象にできません。
 - 履歴は保存されますが、専用の履歴 UI はありません。
 - binary、無効な文字 encoding、`.git` 配下、`reviewRange.exclude` の対象などは PR Progress / Global Understanding の集計対象外です。

@@ -1031,7 +1031,7 @@ folder actionはTree rowの同一action位置をprimary UIとし、Command Palet
   "reviewRange.showGlobalReviewed": true,
   "reviewRange.ignoreWhitespaceChanges": false,
   "reviewRange.ignoreEolChanges": false,
-  "reviewRange.showGutterIcon": true,
+  "reviewRange.showGutterIcon": false,
   "reviewRange.showOverviewRuler": false,
   "reviewRange.globalUnderstanding.autoStartDescendants": false,
   "reviewRange.exclude": [
