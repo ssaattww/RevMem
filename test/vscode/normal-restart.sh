@@ -1,23 +1,14 @@
 #!/usr/bin/env bash
-# CI only: use the ordinary VS Code downloaded earlier in this Ubuntu job and the packaged VSIX.
+# CI only: use the official VS Code Debian package installed earlier in this Ubuntu job and the packaged VSIX.
 # Evidence goes to the CI log; failures are also retained by the job’s existing diagnostic upload.
 set -euo pipefail
 die(){ echo "normal-restart: $*" >&2; exit 1; }
 [[ ${EUID} != 0 && -n ${DISPLAY:-} ]] || die "requires a non-root runner under Xvfb"
 out=$(realpath -m "${1:?path for new jsonl evidence}"); [[ ! -e "$out" ]] || die "evidence path already exists"
-# @vscode/test-electron 3.0.0: the sibling bin/code is the CLI, not the Electron binary.
-desktop_binary() {
-  local executable="$1/vscode-linux-x64-1.130.0/code"
-  [[ -f "$executable" && -x "$executable" ]] || die "missing or non-executable VS Code desktop binary: $executable"
-  realpath "$executable"
-}
+# Use the distro-installed desktop executable, not the CLI or the unprivileged test archive.
+code=/usr/share/code/code
+[[ -f "$code" && -x "$code" ]] || die "official packaged desktop binary unavailable: $code"
 t=$(mktemp -d); trap 'rm -rf -- "$t"' EXIT
-fixture="$t/cache/vscode-linux-x64-1.130.0"
-mkdir -p "$fixture/bin"
-touch "$fixture/code" "$fixture/bin/code"
-chmod +x "$fixture/code" "$fixture/bin/code"
-[[ "$(desktop_binary "$t/cache")" == "$(realpath "$fixture/code")" ]] || die "selected the CLI instead of desktop"
-code=$(desktop_binary .vscode-test)
 shopt -s nullglob; packages=(test-output/user-validation/*.vsix); [[ ${#packages[@]} == 1 ]] || die "expected one VSIX; found ${#packages[@]}"
 mkdir -p "$t"/{ext/taiga.review-range-tracker,ext/local.revmem-normal-probe,ws/.vscode,user}
 unzip -q "${packages[0]}" 'extension/*' -d "$t/pkg"
