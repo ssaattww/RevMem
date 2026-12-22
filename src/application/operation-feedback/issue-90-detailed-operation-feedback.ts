@@ -195,10 +195,10 @@ export class OperationFeedback extends BaseOperationFeedback {
       detail: validated,
     };
     detailedEntries.add(entry);
-    this.detailedHost.appendLog(entry as BaseOperationLogEntry);
+    this.observeSink(() => this.detailedHost.appendLog(entry as BaseOperationLogEntry));
     const latest = this.activities.at(-1);
     if (latest !== undefined) {
-      this.detailedHost.showBusy(
+      this.observeSink(() => this.detailedHost.showBusy(
         latest.label,
         this.activities.length,
         latest.progress,
@@ -208,7 +208,7 @@ export class OperationFeedback extends BaseOperationFeedback {
           ...(candidate.progress === undefined ? {} : { progress: candidate.progress }),
           ...(candidate.detail === undefined ? {} : { detail: candidate.detail }),
         })),
-      );
+      ));
     }
   }
 }

@@ -740,3 +740,15 @@ for (const stage of ["repository-context-catalog", "repository-root-resolution"]
     assert.doesNotMatch(JSON.stringify(result.operationLogs), /dummyPrivate/u);
   });
 }
+
+test("Issue142 handled private search failure correlates the selection stage and reason on its original terminal", async () => {
+  const result = await runScenario({ privateApi:true, interactiveSession:true, wrongPreferredSession:true, retryFails:true, operation:"public-context" });
+  const start = result.operationLogs.find(e => e.label === "Current Contextを選択" && e.event === "started");
+  assert.ok(start?.operationId);
+  const terminal = result.operationLogs.filter(e => e.operationId === start.operationId && ["failed", "succeeded", "cancelled"].includes(e.event));
+  assert.equal(terminal.length, 1);
+  assert.equal(terminal[0]?.event, "failed");
+  assert.equal(terminal[0]?.selectionFailure, "stage=pr-discovery reason=GITHUB_PR_DETECTION_UNAVAILABLE");
+  assert.match(terminal[0]?.message ?? "", /GITHUB_PR_DETECTION_UNAVAILABLE reason=api/);
+  assert.equal(result.searchRequestCount, 2, "one existing retry, none added by diagnostics");
+});

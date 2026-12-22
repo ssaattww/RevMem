@@ -1113,3 +1113,39 @@ for (const detailed of [false, true]) {
     }
   });
 }
+
+test("Issue142 sink failure cannot replace a thrown error or prevent the following operation", async () => {
+  for (const sink of ["appendLog", "revealLog", "showBusy", "clearBusy"] as const) {
+    for (const detailed of [false, true]) {
+      const original = Object.assign(new Error("private-body"), { code: "EACCES" });
+      const attempts: OperationLogEntry[] = [];
+      const fail = (name: string) => { if (name === sink) throw new Error("output unavailable"); };
+      const host = {
+        showBusy: () => fail("showBusy"), clearBusy: () => fail("clearBusy"),
+        appendLog(e: OperationLogEntry) { attempts.push(e); fail("appendLog"); },
+        revealLog: () => fail("revealLog"), isDetailedDiagnosticsEnabled: () => detailed,
+      };
+      const feedback = new OperationFeedback(host);
+      await assert.rejects(feedback.run("Current Contextを選択", ctx => {
+        feedback.reportDetail({ reason: "selection" }, ctx);
+        return withCurrentContextDiagnosticStep(ctx, "quick-pick", () => { throw original; });
+      }), err => err === original);
+      assert.equal(await feedback.run("next", async () => 42), 42);
+      assert.deepEqual(attempts.filter(e => ["failed", "succeeded"].includes(e.event)).map(e => [e.operationId, e.event]), [[1, "failed"], [2, "succeeded"]]);
+    }
+  }
+});
+
+test("Issue142 reports the observed call chain and safe cause without rendering an arbitrary stack", async () => {
+  const logs: OperationLogEntry[] = [];
+  const feedback = new OperationFeedback({showBusy() {}, clearBusy() {}, appendLog(e) { logs.push(e); }, revealLog() {}});
+  const cycle = Object.assign(new Error("private body"), {code:"ENOENT",cause:undefined as unknown});
+  cycle.cause = cycle;
+  Object.defineProperty(cycle, "stack", {get() { throw new Error("must not evaluate private stack"); }});
+  await assert.rejects(feedback.run("Current Contextを選択", ctx => withCurrentContextDiagnosticStep(ctx, "selection-preparation", () =>
+    withCurrentContextDiagnosticStep(ctx, "repository-context-catalog", () => { throw cycle; }))), e => e === cycle);
+  const text = formatOperationLogEntry(logs.at(-1)!);
+  assert.match(text, /File or directory not found/);
+  assert.match(text, /callChain=selectContext>selection-preparation>repository-context-catalog cause=cycle/);
+  assert.doesNotMatch(text, /private|details were redacted/);
+});

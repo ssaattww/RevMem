@@ -1650,11 +1650,9 @@ export function registerT405ReviewContextsRuntime(
       assertDetectionCurrent();
       await currentPullRequestSelection.selectBranch(local.repositoryId, local.head, local.branch.kind === "branch" ? local.branch.fullRef : undefined);
       if (search.kind === "unavailable") {
-        reportActiveOperationFailure(
-          "PRを再検出",
-          new OperationDiagnosticError({code: "GITHUB_PR_DETECTION_UNAVAILABLE", reason: search.reason}),
-          feedbackContext,
-        );
+        const failure = new OperationDiagnosticError({code: "GITHUB_PR_DETECTION_UNAVAILABLE", reason: search.reason});
+        if (!synchronizeBeforeSearch) feedbackContext?.owner.noteSelectionFailure(feedbackContext, "pr-discovery", failure);
+        reportActiveOperationFailure("PRを再検出", failure, feedbackContext);
       }
     }
     reportDetection("refresh-request", "succeeded", { durationMs: Math.max(0, Date.now() - requestStartedAt) });
