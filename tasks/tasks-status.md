@@ -2,6 +2,10 @@
 
 > 更新ルール: このファイルは `task-breakdown-planner`、`task-consistency-manager`、または `progress-sync-manager` を通してのみ更新する。
 
+## Issue #142：明示選択の失敗診断
+
+- P4・通常再レビュー必須0。main基準の独立候補のみ。旧PR #143の別変更を守るため統合・公開なし。現物・元事象の原因は未確定。[検証と判断](../reports/issue-142-selection-safe-diagnostics-normal-20261222.md)。
+
 ## Issue #126 / PR #155 ロック試験の失敗処理
 
 - I126-PRE-FREEZE（P4、残作業S）: 通常レビューの必須指摘0件。CI は初回版と診断追加版とも成功。動作と検証の[通常記録](../reports/issue-126-pr155-normal-consolidated-20261127.md)、通常引継ぎは `handoffs/issue-126-pr155-normal-review-closure-20261127.yaml`。依存は既存T604/T605/T606統合検証。管理版での確認を残す。

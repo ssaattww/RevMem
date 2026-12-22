@@ -4,6 +4,8 @@
 
 ## 計画の前提
 
+- P4 Issue #142: 明示選択診断の技術版と通常レビューを完了。既存PR #143は未変更、親判断と独立レビューは別。[通常記録](../reports/issue-142-selection-safe-diagnostics-normal-20261222.md)。
+
 - P4 Issue #126 / PR #155: ロック試験1ファイルの後始末と失敗診断。通常レビューの必須1件を解消し、技術版 `fc08ec04a82719ac74a15c5e8bcea5e0f639b748` の自動CIが成功。[通常記録](../reports/issue-126-pr155-normal-consolidated-20261127.md)。残りは確定版の検証と正式独立レビュー。
 
 - P4 Issue #146 / PR #145 (2026-11-27): 比較元不一致の実装・対象回帰・通常再レビュー完了（技術HEAD `250d667b8d0e830632d047dbdcdfe4968418b82c`、101/101、通常CI success）。[通常工程統合記録](../reports/issue-146-pr145-normal-consolidated-20261127.md) と task tracking を同期。独立最終レビューは別担当の未着手、#142 の本人症状解消は未確定。
