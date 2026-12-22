@@ -145,6 +145,13 @@ export class VscodeCurrentPullRequestSelectionStore {
     return selections[this.key(repositoryId, headRevision)] === false;
   }
 
+  /** Existing choices must keep the established explicit selection path. */
+  public hasRepositoryPreference(repositoryId: string): boolean {
+    const raw = this.state.get<unknown>(CURRENT_PULL_REQUEST_SELECTIONS_KEY, {});
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return false;
+    return Object.keys(raw).some(key => key.startsWith(repositoryId + "\0"));
+  }
+
   private hasScopedSelection(selections: Record<string, unknown>, repositoryId: string, headRevision: string): boolean {
     const prefix = `${this.key(repositoryId, headRevision)}\0`;
     return Object.keys(selections).some(key => key.startsWith(prefix));

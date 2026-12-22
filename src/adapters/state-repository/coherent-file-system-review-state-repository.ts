@@ -390,7 +390,7 @@ export class FileSystemReviewStateRepository {
 
         const next = transactionPairToCommit(transaction.next);
         requireTargetContextKind(target, next.contextState.kind);
-        await this.atomicRepository.save(target, next, lease, transaction.signal);
+        await this.atomicRepository.save(target, next, lease, transaction.signal, transaction.beforeManifestPublication);
         this.recordRepositoryGlobal(target, next.globalState);
       } catch (error) {
         await this.notifyFailure("commit", target, route.statePointerPath, error);

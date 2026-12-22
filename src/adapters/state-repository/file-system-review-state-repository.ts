@@ -300,6 +300,7 @@ export class FileSystemReviewStateRepository {
     commit: ReviewStateCommit,
     lease?: StorageRootLease,
     signal?: AbortSignal,
+    beforeManifestPublication?: () => Promise<(() => void) | void>,
   ): Promise<void> {
     const validatedCommit = cloneCommit(validateReviewStateCommit(commit, target));
     const route = resolveReviewStateStorageRoute(this.options.storageUris, target);
@@ -311,7 +312,7 @@ export class FileSystemReviewStateRepository {
       route.statePointerPath,
       async () => {
         if (route.storageKind === "repository") {
-          await this.saveRepositoryCommit(target, route, validatedCommit, lease, signal);
+          await this.saveRepositoryCommit(target, route, validatedCommit, lease, signal, beforeManifestPublication);
         } else {
           await lease?.assertOwned();
           await this.writeText(
@@ -415,7 +416,11 @@ export class FileSystemReviewStateRepository {
     commit: ReviewStateCommit,
     lease?: StorageRootLease,
     signal?: AbortSignal,
+    beforeManifestPublication?: () => Promise<(() => void) | void>,
   ): Promise<void> {
+    if (beforeManifestPublication !== undefined && !(this.fileStore instanceof NodeAtomicTextFileStore)) {
+      throw new Error("Guarded manifest publication requires the Node atomic file store.");
+    }
     const existingManifestText = await this.readText(route.statePointerPath);
     let existingManifest: RepositoryStateManifest | undefined;
 
@@ -478,7 +483,37 @@ export class FileSystemReviewStateRepository {
     };
 
     await lease?.assertOwned();
-    await this.writeText(route.statePointerPath, serializeJson(manifest), lease, signal);
+    let declined = false;
+    const beforeReplace = beforeManifestPublication === undefined ? undefined : async () => {
+      try {
+        const assertCurrent = await beforeManifestPublication();
+        // The editor/Git probe can suspend after staging. Finish the async
+        // lease check before handing the synchronous editor fence to rename.
+        await lease?.assertOwned();
+        return (): void => {
+          try { assertCurrent?.(); } catch (error) { declined = true; throw error; }
+        };
+      } catch (error) {
+        declined = true;
+        throw error;
+      }
+    };
+    try {
+      await this.writeText(route.statePointerPath, serializeJson(manifest), lease, signal, beforeReplace);
+    } catch (error) {
+      if (declined && this.fileStore.deleteText !== undefined) {
+        try {
+          await lease?.assertOwned();
+          if (!existingManifest?.contexts.some((reference) => reference.file === contextRelativePath)) {
+            await this.fileStore.deleteText(contextPath);
+          }
+          if (existingManifest?.globalState.file !== globalRelativePath) {
+            await this.fileStore.deleteText(globalPath);
+          }
+        } catch { /* An unpublished version is inert if cleanup cannot complete. */ }
+      }
+      throw error;
+    }
   }
 
   private resolveReferencedFile(
@@ -523,7 +558,7 @@ export class FileSystemReviewStateRepository {
     return content;
   }
 
-  private async writeText(filePath: string, content: string, lease?: StorageRootLease, signal?: AbortSignal): Promise<void> {
+  private async writeText(filePath: string, content: string, lease?: StorageRootLease, signal?: AbortSignal, beforeReplace?: () => Promise<(() => void) | void>): Promise<void> {
     try {
       // This final fence is deliberately adjacent to the atomic-store boundary.
       // A lease may be detached while a preceding preparation step is suspended.
@@ -531,7 +566,7 @@ export class FileSystemReviewStateRepository {
       signal?.throwIfAborted();
       await lease?.assertOwned();
       signal?.throwIfAborted();
-      await this.fileStore.writeTextAtomically(filePath, content, signal);
+      await this.fileStore.writeTextAtomically(filePath, content, signal, beforeReplace);
     } catch (error) {
       if (signal?.aborted === true) throw new DOMException("Review-state create was superseded.", "AbortError");
       if (error instanceof StorageRootLeaseLostError) throw error;

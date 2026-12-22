@@ -63,6 +63,7 @@ export interface CurrentContextUiActions {
   ): Promise<CurrentContextResolution>;
   selectContext(signal?: AbortSignal, feedbackContext?: OperationFeedbackContext): Promise<CurrentContextResolution>;
   acceptRecomputed?(snapshot: CurrentContextUiSnapshot | undefined): void;
+  invalidateProjection?(): void;
   acceptExplicit?(snapshot: CurrentContextUiSnapshot): void;
 }
 
@@ -204,13 +205,14 @@ export class CurrentContextUiController {
     }
     return { snapshot: undefined, stale: generation !== this.generation };
   }
-  public async selectContext(signal?: AbortSignal, feedbackContext?: OperationFeedbackContext): Promise<CurrentContextUiSnapshot | undefined> {
+  public async selectContext(signal?: AbortSignal, feedbackContext?: OperationFeedbackContext,
+    resolve?: () => Promise<CurrentContextResolution>): Promise<CurrentContextUiSnapshot | undefined> {
     if (this.actions === undefined) return undefined;
     const generation = ++this.generation;
     if (signal !== undefined && signal.aborted) return undefined;
     // A Quick Pick is an observable user interaction.  Unlike the preceding
     // candidate acquisition it must never be replayed after a partial result.
-    const selection = await this.actions.selectContext(signal, feedbackContext);
+    const selection = await (resolve === undefined ? this.actions.selectContext(signal, feedbackContext) : resolve());
     if (signal?.aborted === true) return undefined;
     if (isNonDestructiveOutcome(selection)) return undefined;
     if (selection !== undefined && generation === this.generation) {
@@ -221,11 +223,12 @@ export class CurrentContextUiController {
     return undefined;
   }
   /** Clears an indeterminate context so an old snapshot is never presented as fresh. */
-  public failClosed(): void {
+  public failClosed(reason?: "editor-owner-unconfirmed"): void {
     this.generation += 1;
     this.host.clearCurrentContext();
     this.host.clearStatusBar();
-    this.actions?.acceptRecomputed?.(undefined);
+    if (reason === "editor-owner-unconfirmed") this.actions?.invalidateProjection?.();
+    else this.actions?.acceptRecomputed?.(undefined);
   }
 }
 import type { SelectedReviewContext } from "../../application/review-context/index";

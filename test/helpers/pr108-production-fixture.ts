@@ -102,6 +102,7 @@ export async function createPr108ProductionFixture(options: {
   readonly detailedDiagnostics?: boolean;
   /** Opt into the same list/selection/Progress dependency boundary as extension composition. */
   readonly includePullRequestProgress?: boolean;
+  readonly beforeReviewStatePublication?: (filePath: string) => Promise<void>;
   readonly beforeGitHubResponse?: (url: URL, signal: AbortSignal | undefined) => Promise<void>;
   readonly distinctRemoteHeads?: boolean;
   readonly preserveSourceSnapshot?: boolean;
@@ -205,7 +206,7 @@ export async function createPr108ProductionFixture(options: {
       files: globalFor(contextHead).files, updatedAt: TIMESTAMP,
     } };
   }
-  let atomic = new FileSystemReviewStateRepository({ storageUris });
+  let atomic = new FileSystemReviewStateRepository({ storageUris, beforeAtomicPublication: options.beforeReviewStatePublication });
   for (const number of options.contexts ?? [52, 53]) {
     const savedHead = options.contextHeads?.[number] ?? contextHead;
     const contextState: ReviewContextState = {

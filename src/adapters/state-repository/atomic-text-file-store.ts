@@ -81,7 +81,7 @@ export class NodeAtomicTextFileStore implements AtomicTextFileStore {
    *
    * @throws Rejects with the original filesystem error after best-effort temporary-file cleanup; it never exposes partial content at the destination through this method.
    */
-  public async writeTextAtomically(filePath: string, content: string, signal?: AbortSignal): Promise<void> {
+  public async writeTextAtomically(filePath: string, content: string, signal?: AbortSignal, beforeReplace?: () => Promise<(() => void) | void>): Promise<void> {
     signal?.throwIfAborted();
     let handle: FileHandle | undefined;
     let destination = await this.physicalPath(filePath, true);
@@ -103,6 +103,8 @@ export class NodeAtomicTextFileStore implements AtomicTextFileStore {
       await handle.sync();
       await closeIfOpen(handle);
       handle = undefined;
+      const assertCurrent = beforeReplace === undefined ? undefined : await beforeReplace();
+      assertCurrent?.();
       signal?.throwIfAborted();
       await rename(physicalTemporaryPath, destination);
     } catch (error) {

@@ -44,11 +44,38 @@ const isNonDestructiveOutcome = (value: CurrentContextResolution): value is Curr
   value !== undefined && "kind" in value &&
   (value.kind === "cancelled" || value.kind === "stale" || value.kind === "unresolved");
 
+/** Verification tied to the active editor generation, not to a path prefix. */
+export interface CurrentContextEditorFence {
+  isCurrent(): boolean;
+}
+
+export interface CurrentContextEditorGuard {
+  (expectedRoot?: string): Promise<void>;
+  beginPresentation?(): Promise<void>;
+  restoreLegacyCancellation?(): void;
+  capturePublicationFence?(expectedRoot: string): Promise<CurrentContextEditorFence>;
+  hasMovedSinceStart?(): boolean;
+  watchPickerOwner?(expectedRoot: string, cancel: () => void): () => void;
+}
+
+/** A discovered but not yet saved PR on the current immutable Git owner. */
+export interface FreshPullRequestSelectionPlan {
+  readonly snapshot: CurrentContextUiSnapshot;
+  readonly rehydrateAfterPublication?: boolean;
+  readonly pickerRepositoryRoot?: string;
+  validate(): Promise<void>;
+  publish(): Promise<void>;
+}
+
 /** Ports supplied by the T305 composition root without coupling this state machine to VS Code. */
 export interface CurrentContextRuntimeCompositionPort {
   /** Prepares interactive PR candidates only for the user-explicit selection command. */
-  prepareExplicitSelection?(signal?: AbortSignal, feedbackContext?: OperationFeedbackContext): Promise<void>;
+  prepareExplicitSelection?(signal?: AbortSignal, feedbackContext?: OperationFeedbackContext, assertEditorOwner?: CurrentContextEditorGuard): Promise<FreshPullRequestSelectionPlan | void>;
   enumerateCandidates(signal?: AbortSignal, feedbackContext?: OperationFeedbackContext): Promise<readonly CurrentContextUiSnapshot[]>;
+  /** Opt-in vertical slice; leave the legacy command unchanged until coverage is complete. */
+  discoverFreshPullRequest?(signal?: AbortSignal, feedbackContext?: OperationFeedbackContext,
+    assertEditorOwner?: CurrentContextEditorGuard): Promise<FreshPullRequestSelectionPlan | undefined>;
+  enumerateReadOnlyCandidates?(signal?: AbortSignal): Promise<readonly CurrentContextUiSnapshot[]>;
   resolveFallback(
     candidates: readonly CurrentContextUiSnapshot[],
     signal?: AbortSignal,
@@ -94,8 +121,46 @@ export class CurrentContextRuntimeComposition {
     return this.selection.resolve(candidates, fallback);
   }
 
-  public async selectContext(signal?: AbortSignal, feedbackContext?: OperationFeedbackContext): Promise<CurrentContextResolution> {
-    await this.port.prepareExplicitSelection?.(signal, feedbackContext);
+  public async selectContext(signal?: AbortSignal, feedbackContext?: OperationFeedbackContext,
+    assertEditorOwner?: CurrentContextEditorGuard): Promise<CurrentContextResolution> {
+    const pilot = this.port.discoverFreshPullRequest;
+    const plan = pilot !== undefined && this.port.enumerateReadOnlyCandidates !== undefined
+      ? await pilot(signal, feedbackContext, assertEditorOwner)
+      : await this.port.prepareExplicitSelection?.(signal, feedbackContext, assertEditorOwner);
+    if (plan !== undefined && this.port.enumerateReadOnlyCandidates !== undefined) {
+      const locallyAvailable = await this.port.enumerateReadOnlyCandidates(signal);
+      await plan.validate();
+      if (isAborted(signal)) throw new OperationCancelledError();
+      const available = [plan.snapshot, ...locallyAvailable];
+      const picker = new AbortController();
+      const abortPicker = (): void => picker.abort();
+      signal?.addEventListener("abort", abortPicker, { once: true });
+      const stopWatching = plan.pickerRepositoryRoot === undefined ? undefined
+        : assertEditorOwner?.watchPickerOwner?.(plan.pickerRepositoryRoot, abortPicker);
+      let chosen: CurrentContextUiSnapshot | undefined;
+      try {
+        chosen = await this.selection.select(available, (items) => this.port.requestSelection(items, picker.signal));
+      } finally {
+        signal?.removeEventListener("abort", abortPicker);
+        stopWatching?.();
+      }
+      if (picker.signal.aborted || isAborted(signal)) return { kind: "cancelled" };
+      if (chosen === undefined) return { kind: "cancelled" };
+      const key = currentContextSelectionKey(chosen);
+      if (key !== currentContextSelectionKey(plan.snapshot)) {
+        const current = await this.port.enumerateReadOnlyCandidates(signal);
+        await assertEditorOwner?.beginPresentation?.();
+        if (isAborted(signal)) throw new OperationCancelledError();
+        return current.find(candidate => currentContextSelectionKey(candidate) === key) ?? { kind: "stale" };
+      }
+      await plan.publish();
+      await assertEditorOwner?.beginPresentation?.();
+      if (isAborted(signal)) throw new OperationCancelledError();
+      return plan.rehydrateAfterPublication === true
+        ? this.revalidateSelection(plan.snapshot, signal, feedbackContext) : plan.snapshot;
+    }
+    if (pilot !== undefined) await this.port.prepareExplicitSelection?.(signal, feedbackContext, assertEditorOwner);
+    await assertEditorOwner?.beginPresentation?.();
     if (isAborted(signal)) throw new OperationCancelledError();
     const candidates = await this.port.enumerateCandidates(signal, feedbackContext);
     if (isAborted(signal)) throw new OperationCancelledError();
@@ -120,6 +185,10 @@ export class CurrentContextRuntimeComposition {
     return currentCandidates.find((candidate) =>
       currentContextSelectionKey(candidate) === currentContextSelectionKey(selected)
     ) ?? { kind: "stale" };
+  }
+
+  public invalidateProjection(): void {
+    this.selection.invalidateProjection();
   }
 
   public acceptRecomputed(snapshot: CurrentContextUiSnapshot | undefined): void {

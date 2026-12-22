@@ -32,7 +32,7 @@ export interface PullRequestReviewStateCommit {
 
 export interface GitHubPullRequestContextRepositoryPort {
   load(identity: { readonly kind: "pull-request"; readonly repositoryId: string; readonly contextId: string }): Promise<PullRequestReviewStateCommit | undefined>;
-  create(transaction: { readonly repositoryId: string; readonly contextId: string; readonly expected: { readonly contextState: undefined; readonly globalState: RepositoryGlobalState | undefined }; readonly next: PullRequestReviewStateCommit; readonly signal?: AbortSignal }): Promise<void>;
+  create(transaction: { readonly repositoryId: string; readonly contextId: string; readonly expected: { readonly contextState: undefined; readonly globalState: RepositoryGlobalState | undefined }; readonly next: PullRequestReviewStateCommit; readonly signal?: AbortSignal; readonly beforeManifestPublication?: () => Promise<(() => void) | void> }): Promise<void>;
   commit(transaction: { readonly repositoryId: string; readonly contextId: string; readonly expected: PullRequestReviewStateCommit; readonly next: PullRequestReviewStateCommit }): Promise<void>;
 }
 
@@ -112,6 +112,7 @@ export class GitHubPullRequestContextStateService {
     commit: PullRequestReviewStateCommit,
     expectedGlobalState: RepositoryGlobalState | undefined,
     signal?: AbortSignal,
+    beforeManifestPublication?: () => Promise<(() => void) | void>,
   ): Promise<void> {
     const pullRequest = requirePullRequestContext(commit.contextState);
     const canonicalRepositoryId = requireCanonicalRepositoryId(commit.contextState.repositoryId);
@@ -122,7 +123,8 @@ export class GitHubPullRequestContextStateService {
     if (commit.globalState.currentRevisionId !== pullRequest.headSha) throw new Error("Global state revision must match the pull-request head");
     requireSnapshotFileRevisions(commit, pullRequest.headSha);
     signal?.throwIfAborted();
-    await this.repository.create({ repositoryId: canonicalRepositoryId, contextId: commit.contextState.contextId, expected: { contextState: undefined, globalState: expectedGlobalState }, next: cloneCommit(commit), ...(signal === undefined ? {} : { signal }) });
+    await this.repository.create({ repositoryId: canonicalRepositoryId, contextId: commit.contextState.contextId, expected: { contextState: undefined, globalState: expectedGlobalState }, next: cloneCommit(commit), ...(signal === undefined ? {} : { signal }),
+      ...(beforeManifestPublication === undefined ? {} : { beforeManifestPublication }) });
     await this.historyRecorder?.recordContextCreated(cloneValue(commit.contextState));
   }
 
