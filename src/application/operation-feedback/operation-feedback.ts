@@ -102,6 +102,8 @@ export interface PullRequestRefreshDiagnostic {
 
 /** One source-content-free diagnostic entry for an extension operation. */
 export interface OperationLogEntry {
+  /** Sanitized local Output evidence for the first failed explicit-selection step. */
+  readonly selectionFailure?: string;
   /** UTC timestamp for the lifecycle event. */
   readonly timestamp: string;
   /** Generic operation label suitable for status and diagnostic output. */
@@ -205,7 +207,22 @@ export class OperationCancelledError extends Error {
   }
 }
 
+export type CurrentContextSelectionStep = "selection-preparation" | "candidate-enumeration" | "quick-pick" | "post-picker-revalidation" | "repository-context-catalog" | "repository-root-resolution" | "pr-discovery";
+
+/** Preserve the original error and control flow; record only the innermost failing step. */
+export const withCurrentContextDiagnosticStep = async <T>(
+  context: OperationFeedbackContext | undefined, step: CurrentContextSelectionStep, run: () => T | Promise<T>,
+): Promise<T> => {
+  try {
+    return await run();
+  } catch (error) {
+    context?.owner.noteSelectionFailure(context, step, error);
+    throw error;
+  }
+};
+
 interface ActiveOperation {
+  selectionFailure?: { step: CurrentContextSelectionStep; error: unknown; callers: CurrentContextSelectionStep[] };
   readonly id: number;
   readonly label: string;
   readonly startedAt: number;
@@ -642,6 +659,65 @@ const formatOperationDiagnostic = (diagnostic: OperationDiagnostic): string => {
   return `${diagnostic.code} attempts=${attempts.length === 0 ? "none" : attempts.join(" -> ")}; final=${finalAttempt}${omitted}`;
 };
 
+const selectionStepSummary: Record<CurrentContextSelectionStep, string> = {
+  "repository-root-resolution": "Could not resolve the repository root.",
+  "repository-context-catalog": "Could not read the repository context catalog.",
+  "pr-discovery": "Pull request search did not return candidates.",
+  "quick-pick": "Candidate picker failed.",
+  "candidate-enumeration": "Could not enumerate candidate contexts.",
+  "post-picker-revalidation": "Could not revalidate the chosen candidate.",
+  "selection-preparation": "Could not prepare selection.",
+};
+
+const ownData = (value: unknown, key: string): unknown => {
+  if (typeof value !== "object" || value === null) return undefined;
+  try { return Object.getOwnPropertyDescriptor(value, key)?.value; } catch { return undefined; }
+};
+
+const selectionCode = (value: unknown): string | undefined => {
+  const code = ownData(value, "code");
+  return typeof code === "string" && SAFE_ERROR_CODES.has(code) ? code : undefined;
+};
+
+const selectionCodeDescriptions: Readonly<Record<string, string>> = {
+  ENOENT: "File or directory not found.", EACCES: "Access denied.", EPERM: "Operation not permitted.",
+  ETIMEDOUT: "Request timed out.", ECONNRESET: "Connection reset.", ECONNREFUSED: "Connection refused.",
+  EIO: "Input/output failure.", EBUSY: "Resource busy.", ENOSPC: "No space left.",
+};
+
+const repositoryUnavailableDiagnostic = Object.freeze({
+  code: "REVIEW_CONTEXTS_REPOSITORY_UNAVAILABLE",
+  origin: "review-contexts.resolve-repository",
+  message: "Review Contexts repository is unavailable.",
+});
+const repositoryUnavailableErrors = new WeakSet<object>();
+
+/** Creates the fixed failure at its producer without retaining any repository identity. */
+export const createReviewContextsRepositoryUnavailableError = (): Error => {
+  const error = new Error(repositoryUnavailableDiagnostic.message);
+  repositoryUnavailableErrors.add(error);
+  return error;
+};
+
+const selectionDetails = ({step, callers, error}: NonNullable<ActiveOperation["selectionFailure"]>) => {
+  const cause = ownData(error, "cause");
+  const known = typeof error === "object" && error !== null && repositoryUnavailableErrors.has(error)
+    ? repositoryUnavailableDiagnostic
+    : undefined;
+  const code = known?.code ?? selectionCode(error) ?? selectionCode(cause) ?? "unclassified";
+  const explanation = known === undefined
+    ? selectionStepSummary[step] + (selectionCodeDescriptions[code] ? " " + selectionCodeDescriptions[code] : "")
+    : `${known.message} origin=${known.origin}`;
+  // This is the observed operation call chain, not an OS/JS stack trace.
+  const path = ["selectContext", ...callers.slice().reverse(), step].join(">");
+  const causeKind = cause === undefined ? "none" : cause === error ? "cycle" : selectionCode(cause) ?? "unclassified";
+  const structured = error instanceof OperationDiagnosticError ? formatOperationDiagnostic(error.diagnostic) : undefined;
+  return {
+    selectionFailure: "stage=" + step + " reason=" + code,
+    message: explanation + " callChain=" + path + " cause=" + causeKind + (structured ? " " + structured : ""),
+  };
+};
+
 const sanitizedFailureMessage = (error: unknown): string => {
   const identity = errorIdentity(error);
   const globalDiagnostic = identity === undefined ? undefined : globalUnderstandingFailureDiagnostics.get(identity);
@@ -707,10 +783,16 @@ export class OperationFeedback {
   protected nextId = 0;
   private readonly reportedStorageLockScopes = new Set<string>();
 
-  public constructor(
-    private readonly host: OperationFeedbackHost,
-    private readonly now: () => number = () => Date.now()
-  ) {}
+  private readonly host: OperationFeedbackHost;
+
+  public constructor(host: OperationFeedbackHost, private readonly now: () => number = () => Date.now()) {
+    this.host = {
+      appendLog: entry => this.observeSink(() => host.appendLog(entry)),
+      revealLog: () => this.observeSink(() => host.revealLog()),
+      showBusy: (...args) => this.observeSink(() => host.showBusy(...args)),
+      clearBusy: () => this.observeSink(() => host.clearBusy()),
+    };
+  }
 
   /** Runs one operation while publishing start, success/failure, and busy status. */
   public async run<T>(label: string, operation: (context: OperationFeedbackContext) => Promise<T>): Promise<T> {
@@ -788,6 +870,16 @@ export class OperationFeedback {
         }
       }
       this.publishStatus();
+    }
+  }
+
+  public noteSelectionFailure(context: OperationFeedbackContext, step: CurrentContextSelectionStep, error: unknown): void {
+    if (context.owner !== this) return;
+    const active = this.active.find((candidate) => candidate.id === context.id);
+    if (active !== undefined && (active.selectionFailure === undefined || !Object.is(active.selectionFailure.error, error))) {
+      active.selectionFailure = { step, error, callers: [] };
+    } else if (active?.selectionFailure !== undefined && active.selectionFailure.step !== step && !active.selectionFailure.callers.includes(step)) {
+      active.selectionFailure.callers.push(step);
     }
   }
 
@@ -927,15 +1019,30 @@ export class OperationFeedback {
     durationMs?: number,
     operationId?: number,
   ): void {
+    const failure = this.active.find((candidate) => candidate.id === operationId)?.selectionFailure;
     this.host.appendLog({
       timestamp: new Date(timestamp).toISOString(),
       label,
       event: "failed",
       ...(operationId === undefined ? {} : { operationId }),
       ...(durationMs === undefined ? {} : { durationMs }),
-      ...failureDetails(error)
+      ...this.diagnosticDetails(error, failure)
     });
     this.host.revealLog();
+  }
+
+  private diagnosticDetails(error: unknown, failure?: ActiveOperation["selectionFailure"]): Partial<OperationLogEntry> {
+    try {
+      const details = failureDetails(error);
+      return failure && Object.is(error, failure.error) ? { ...details, ...selectionDetails(failure) } : details;
+    } catch {
+      // Unreadable error metadata must not replace the operation's original outcome.
+      return { message: "Diagnostic properties could not be read.", ...(failure && Object.is(error, failure.error) ? {selectionFailure: "stage=" + failure.step + " reason=unclassified"} : {}) };
+    }
+  }
+
+  protected observeSink(emit: () => void): void {
+    try { emit(); } catch { /* A failed observer must not change the operation result. */ }
   }
 
   private publishStatus(): void {
@@ -988,7 +1095,7 @@ export const formatOperationLogEntry = (entry: OperationLogEntry): string => {
       (refresh.reasonCode === undefined ? "" : ` reason=${refresh.reasonCode}`);
   return boundedSingleLine(
     `[${entry.timestamp}] ${stage}${operation} ${boundedSingleLine(entry.label, MAX_OPERATION_LABEL_LENGTH)}` +
-    `${progress}${duration}${refreshDetails}${error}${failureCategory}`,
+    `${progress}${duration}${refreshDetails}${entry.selectionFailure === undefined ? "" : ` ${entry.selectionFailure}`}${error}${failureCategory}`,
   );
 };
 

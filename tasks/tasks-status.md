@@ -2,6 +2,13 @@
 
 > 更新ルール: このファイルは `task-breakdown-planner`、`task-consistency-manager`、または `progress-sync-manager` を通してのみ更新する。
 
+## Issue #142：明示選択の失敗診断
+
+- 現在：旧#143の履歴を保ち、任意／明示キャッシュ保存と取り消しの挙動を限定統合。技術版 `8debbae` は通常再判定GO、必須0。設計記述の確認と統合版の独立レビューが次。元症状・旧P0・公開CIは未解決。[限定統合の通常報告](../reports/issue-142-scoped-cache-integration-normal-20261222.md)。
+
+- P4・通常再レビュー必須0。main基準の独立候補のみ。旧PR #143の別変更を守るため統合・公開なし。現物・元事象の原因は未確定。[検証と判断](../reports/issue-142-selection-safe-diagnostics-normal-20261222.md)。
+- P4・既知製品例外の安全な診断を本人が選択。技術版 `787fb0b9a1ec4c9b07375a9668ea1344519939bf` の通常必須0、対象61件・unit1049件等成功。[通常統合報告](../reports/issue-142-known-product-diagnostics-normal-20261222.md)。独立確認、旧#143の固有差分保護、公開CI、本人環境の根因が残る。未知生データは今回対象外。
+
 ## Issue #126 / PR #155 ロック試験の失敗処理
 
 - I126-PRE-FREEZE（P4、残作業S）: 通常レビューの必須指摘0件。CI は初回版と診断追加版とも成功。動作と検証の[通常記録](../reports/issue-126-pr155-normal-consolidated-20261127.md)、通常引継ぎは `handoffs/issue-126-pr155-normal-review-closure-20261127.yaml`。依存は既存T604/T605/T606統合検証。管理版での確認を残す。
@@ -722,6 +729,9 @@
 
 T610の独立final reviewとattestationを完了し、report-only最終HEADのexact-head CI後にPR #83をsquash mergeする。その後T608へ進む。
 
+- #142／#143 現main統合は台帳のみ競合解消。製品・設計・試験は両親の原本を保持。関連6スイート106/106、build・lint・型・構造成功。全8並列114/115の唯一の人工ハング試験はmain既報と同じ欠落。直列比較・GUI・本人の非公開環境の元症状は未確認。
+- #142／#143 局所診断の独立指摘フォロー：技術版 `71c10971` で扱い済み失敗・sink障害を検証。原例外の未知メッセージ／stackのP0は未解決、旧予約維持、正式closureは未実施。[通常記録](../reports/issue-142-selection-safe-diagnostics-normal-20261222.md)。
+
 ## Issue #131 / 子 #147・#152：T506 と診断ログの統合
-- #153 に #148 を集約する[統合内容と検証範囲](../reports/issue-131-pr153-t506-diagnostics-integration-20261222.md)。両課題は統合版を審査・検証する。親 #131 は実配布失敗成果物の確認が残る。
+- #153 に #148 を集約する[統合内容と検証範囲](../reports/issue-131-pr153-t506-diagnostics-integration-20261222.md)。両課題は統合PR #153でmain d0f3f49へ取り込み済み、#147/#152 CLOSED、0.1.68-pre公開成功。親 #131 は実配布失敗成果物の確認が残る。
 - [統合版の通常レビュー](../reports/issue-131-pr153-t506-diagnostics-normal-review-20261222.md)：必須指摘0件。直列28/28、専用T506は1/1。初回並列の人工ハング試験は27/28。独立最終判定と最終公開HEADのCIは別に確認する。

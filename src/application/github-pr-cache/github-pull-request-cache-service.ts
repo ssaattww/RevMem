@@ -21,6 +21,16 @@ import type {
 } from "./contracts";
 import type { OperationFeedbackContext } from "../operation-feedback/index";
 
+// The DOMException prototype getter reads its internal name, not a getter on the thrown value.
+const domExceptionName = Object.getOwnPropertyDescriptor(DOMException.prototype, "name")?.get;
+const isStorageAbort = (error: unknown): boolean => {
+  try {
+    return domExceptionName?.call(error) === "AbortError";
+  } catch {
+    return false; // Not a branded DOMException.
+  }
+};
+
 const isOfflineFailure = (attempt: PullRequestDiffAcquisitionAttempt): boolean =>
   attempt.reason === "rate-limit" || attempt.reason === "network";
 
@@ -58,8 +68,9 @@ const requireIsoTimestamp = (milliseconds: number, name: string): string => {
 
 /**
  * Adds exact-identity metadata/diff caching around T402 acquisition.
- * Only rate-limit and network failures may read the offline cache. Cache write
- * failures never discard a complete live result.
+ * Only rate-limit and network failures may read the offline cache. Callers may
+ * treat cache publication as best-effort to retain a complete live result, or
+ * require persistence and propagate the write failure.
  */
 export class GitHubPullRequestCacheService {
   private readonly acquisition: PullRequestDiffAcquisitionPort;
@@ -138,6 +149,8 @@ export class GitHubPullRequestCacheService {
     result: GitHubPullRequestCacheAcquisitionResult,
     feedbackContext?: OperationFeedbackContext,
     signal?: AbortSignal,
+    /** Preserve an exact live result only for callers where cache persistence is optional. */
+    writeFailurePolicy: "throw" | "preserve-live" = "throw",
   ): Promise<GitHubPullRequestCacheAcquisitionResult> {
     if (result.kind !== "acquired" || result.source === "offline-cache" || result.cache.origin !== "live" || result.metadata === undefined) return result;
     return this.acceptLive(request, {
@@ -145,7 +158,7 @@ export class GitHubPullRequestCacheService {
       source: result.source,
       snapshot: result.snapshot,
       metadata: result.metadata,
-    }, feedbackContext, signal);
+    }, feedbackContext, signal, writeFailurePolicy);
   }
 
   private projectLive(
@@ -176,6 +189,7 @@ export class GitHubPullRequestCacheService {
     live: Extract<PullRequestDiffAcquisitionResult, { readonly kind: "acquired" }>,
     feedbackContext?: OperationFeedbackContext,
     signal?: AbortSignal,
+    writeFailurePolicy: "throw" | "preserve-live" = "throw",
   ): Promise<GitHubPullRequestCacheAcquisitionResult> {
     if (
       live.metadata === undefined ||
@@ -205,7 +219,18 @@ export class GitHubPullRequestCacheService {
       expiresAt
     };
     if (signal?.aborted) throw new DOMException("PR cache publication was superseded.", "AbortError");
-    await this.storage.write(entry, feedbackContext, signal);
+    try {
+      await this.storage.write(entry, feedbackContext, signal);
+    } catch (error) {
+      if (signal?.aborted === true) throw new DOMException("PR cache publication was superseded.", "AbortError");
+      if (writeFailurePolicy === "throw" || isStorageAbort(error)) throw error;
+      return {
+        ...live,
+        snapshot: cloneGitHubPullRequestDiffSnapshot(live.snapshot, false),
+        metadata: cloneGitHubPullRequestMetadata(live.metadata),
+        cache: { origin: "live", freshness: "not-cached" },
+      };
+    }
     if (signal?.aborted) throw new DOMException("PR cache publication was superseded.", "AbortError");
     return {
       ...live,

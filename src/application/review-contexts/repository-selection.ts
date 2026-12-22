@@ -1,3 +1,4 @@
+import { createReviewContextsRepositoryUnavailableError } from "../operation-feedback/operation-feedback";
 import {
   resolveCurrentContextRepositories,
   type CurrentContextRepositoryResolutionInput,
@@ -28,7 +29,7 @@ export const resolveReviewContextsRepository = async (
 ): Promise<ResolvedRepositoryCandidate["repository"]> => {
   const candidates = await resolveCurrentContextRepositories(input);
   if (candidates.length === 0) {
-    throw new Error("Review Contexts repository is unavailable.");
+    throw createReviewContextsRepositoryUnavailableError();
   }
   if (candidates.length === 1) {
     return candidates[0]!.repository;

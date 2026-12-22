@@ -55,6 +55,7 @@ import {
   type PullRequestRemoteDataPort,
 } from "../../application/github-pr-diff/index";
 import {
+  withCurrentContextDiagnosticStep,
   reportActiveOperationProgress,
   reportActivePullRequestRefresh,
   reportActiveStorageLockDiagnostic,
@@ -1107,6 +1108,7 @@ export function registerT405ReviewContextsRuntime(
     signal?: AbortSignal,
     feedbackContext?: OperationFeedbackContext,
     deferCachePublish = false,
+    writeFailurePolicy: "throw" | "preserve-live" = "preserve-live",
   ) => {
     const assertCurrent = (): void => {
       if (signal?.aborted === true) throw new DOMException("PR progress acquisition was superseded.", "AbortError");
@@ -1149,7 +1151,7 @@ export function registerT405ReviewContextsRuntime(
       throw new Error("Pull-request diff snapshot does not match the selected immutable context.");
     }
     const publish = async (): Promise<void> => {
-      result = await cache.publish(diffRequest(context), result, feedbackContext, signal);
+      result = await cache.publish(diffRequest(context), result, feedbackContext, signal, writeFailurePolicy);
       assertCurrent();
       cacheStatusByContextId.set(
         context.contextId,
@@ -1649,11 +1651,9 @@ export function registerT405ReviewContextsRuntime(
       assertDetectionCurrent();
       await currentPullRequestSelection.selectBranch(local.repositoryId, local.head, local.branch.kind === "branch" ? local.branch.fullRef : undefined);
       if (search.kind === "unavailable") {
-        reportActiveOperationFailure(
-          "PRを再検出",
-          new OperationDiagnosticError({code: "GITHUB_PR_DETECTION_UNAVAILABLE", reason: search.reason}),
-          feedbackContext,
-        );
+        const failure = new OperationDiagnosticError({code: "GITHUB_PR_DETECTION_UNAVAILABLE", reason: search.reason});
+        if (!synchronizeBeforeSearch) feedbackContext?.owner.noteSelectionFailure(feedbackContext, "pr-discovery", failure);
+        reportActiveOperationFailure("PRを再検出", failure, feedbackContext);
       }
     }
     reportDetection("refresh-request", "succeeded", { durationMs: Math.max(0, Date.now() - requestStartedAt) });
@@ -1674,7 +1674,7 @@ export function registerT405ReviewContextsRuntime(
     if (isSelectionAborted()) throw new DOMException("Current Context selection was superseded.", "AbortError");
     let local: LocalGitRepository;
     try {
-      local = await inspectActiveRepository();
+      local = await withCurrentContextDiagnosticStep(feedbackContext, "repository-root-resolution", inspectActiveRepository);
     } catch (error) {
       if (error instanceof ReviewContextsRepositorySelectionCancelled) return;
       throw error;
@@ -1684,7 +1684,7 @@ export function registerT405ReviewContextsRuntime(
     if (identity === undefined) return;
     const pullRequestSynchronizationRevision = await options.git.resolveIdentityRemoteTrackingRevision(local, signal) ?? local.head;
     if (isSelectionAborted()) throw new DOMException("Current Context selection was superseded.", "AbortError");
-    const persisted = await repository.listRepositoryContexts(local.repositoryId);
+    const persisted = await withCurrentContextDiagnosticStep(feedbackContext, "repository-context-catalog", () => repository.listRepositoryContexts(local.repositoryId));
     const current = findCurrentPullRequestContext(
       persisted,
       local.repositoryId,
@@ -1815,7 +1815,7 @@ export function registerT405ReviewContextsRuntime(
       });
     },
     refreshPullRequestCache: async (context, feedbackContext) => {
-      const { result } = await acquire(context, true, undefined, feedbackContext);
+      const { result } = await acquire(context, true, undefined, feedbackContext, false, "throw");
     if (result.kind !== "acquired") {
         throw new Error(`PR cacheを更新できませんでした: ${result.attempts.map((attempt) => `${attempt.source}:${attempt.reason}`).join(", ")}`);
       }

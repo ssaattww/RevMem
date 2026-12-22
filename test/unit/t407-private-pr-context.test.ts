@@ -9,7 +9,7 @@ import test from "node:test";
 
 import { createNodeLocalGitAdapter } from "../../src/adapters/local-git/index.js";
 import { FileSystemReviewStateRepository } from "../../src/adapters/state-repository/index.js";
-import { OperationFeedback, setActiveOperationFeedback, type OperationFeedbackHost, type OperationLogEntry } from "../../src/application/operation-feedback/index.js";
+import { OperationFeedback, formatOperationLogEntry, setActiveOperationFeedback, type OperationFeedbackHost, type OperationLogEntry } from "../../src/application/operation-feedback/index.js";
 import { ReviewHistoryRecorder } from "../../src/application/review-history/index.js";
 import { CurrentContextCandidateSelection, type CurrentContextUiSnapshot } from "../../src/ui/current-context/index.js";
 
@@ -106,6 +106,8 @@ const jsonResponse = (value: unknown): Response => new Response(JSON.stringify(v
 });
 
 const runScenario = async (options: {
+  readonly cacheWriteFailure?: boolean;
+  readonly selectionFault?: "repository-context-catalog" | "repository-root-resolution" | "repository-unavailable";
   readonly privateApi: boolean;
   readonly interactiveSession: boolean;
   readonly multiplePullRequests?: boolean;
@@ -195,6 +197,8 @@ const runScenario = async (options: {
     const pullRequestNumbers = options.multiplePullRequests ? [77, 78] : [77];
     let sessionCreated = false;
     let sessionPreferenceCleared = false;
+    let armed = false;
+    const repositoryUnavailable = (): boolean => armed && options.selectionFault === "repository-unavailable";
     const fakeVscode = {
       EventEmitter: FakeEventEmitter,
       CancellationTokenSource: FakeCancellationTokenSource,
@@ -264,7 +268,9 @@ const runScenario = async (options: {
       workspace: {
         getConfiguration: () => ({ get: () => undefined }),
         textDocuments: [],
-        workspaceFolders: [{ uri: { scheme: "file", authority: "", fsPath: repositoryRoot, query: "", fragment: "" } }],
+        get workspaceFolders() {
+          return [{ uri: { scheme: "file", authority: "", fsPath: repositoryUnavailable() ? temporaryRoot : repositoryRoot, query: "", fragment: "" } }];
+        },
       },
       authentication: {
         getSession: async (
@@ -347,6 +353,9 @@ const runScenario = async (options: {
     const workspaceState = new MemoryMemento();
     const stateRepository = new FileSystemReviewStateRepository({ storageUris: { globalStorageUri: { fsPath: storageRoot } } });
     let reviewStateMutationCount = 0;
+    const inject = (stage: typeof options.selectionFault): void => {
+      if (armed && options.selectionFault === stage) throw Object.assign(new Error("fixture read failed; password=dummyPrivate"), { code: "EACCES" });
+    };
     runtime = runtimeModule.registerT405ReviewContextsRuntime({
       context: {
         globalStorageUri: { fsPath: storageRoot },
@@ -355,7 +364,7 @@ const runScenario = async (options: {
         subscriptions,
       } as never,
       git: createNodeLocalGitAdapter(),
-      enumerateCurrentContexts: async () => [branch],
+      enumerateCurrentContexts: async () => { inject("repository-root-resolution"); return repositoryUnavailable() ? [] : [branch]; },
       refreshDecorations: async () => undefined,
       refreshCurrentContext: async () => {
         candidates = await runtime!.augmentCurrentContextCandidates([branch]);
@@ -367,7 +376,7 @@ const runScenario = async (options: {
       reviewStateRepository: {
         load: (target: Parameters<typeof stateRepository.load>[0]) => stateRepository.load(target),
         loadGlobal: (target: Parameters<typeof stateRepository.loadGlobal>[0]) => stateRepository.loadGlobal(target),
-        listRepositoryContexts: (repository: Parameters<typeof stateRepository.listRepositoryContexts>[0]) => stateRepository.listRepositoryContexts(repository),
+        listRepositoryContexts: (repository: Parameters<typeof stateRepository.listRepositoryContexts>[0]) => { inject("repository-context-catalog"); return stateRepository.listRepositoryContexts(repository); },
         commit: async (transaction: Parameters<typeof stateRepository.commit>[0]) => {
           reviewStateMutationCount += 1;
           return stateRepository.commit(transaction);
@@ -382,6 +391,33 @@ const runScenario = async (options: {
         createEventId: () => "t407-event",
         appender: { append: async () => undefined },
       }),
+      ...(options.cacheWriteFailure ? {
+        createPullRequestCacheStorage: () => ({
+          read: async () => undefined,
+          write: async () => { throw Object.assign(new Error("cache persistence denied"), { code: "EACCES" }); },
+        }),
+        createPullRequestDiffAcquisition: () => ({
+          acquire: async (request: { readonly contextId: string; readonly number: number; readonly baseSha: string; readonly headSha: string }) => ({
+            kind: "acquired" as const,
+            source: "github-patch" as const,
+            snapshot: {
+              contextId: request.contextId,
+              baseSha: request.baseSha,
+              headSha: request.headSha,
+              originalDiffId: `${request.baseSha}..${request.headSha}`,
+              files: [],
+            },
+            metadata: {
+              number: request.number,
+              title: `test pull request ${request.number}`,
+              url: `https://github.com/example/private-context/pull/${request.number}`,
+              state: "open" as const,
+              baseSha: request.baseSha,
+              headSha: request.headSha,
+            },
+          }),
+        }),
+      } : {}),
     } as never);
 
     if (options.operation === "background") {
@@ -425,8 +461,8 @@ const runScenario = async (options: {
       };
     } else if (options.operation === "public-context" || options.operation === "public-background") {
       const composition = t305Module.createT305CurrentContextRuntimeComposition(new CurrentContextCandidateSelection(), {
-        prepareExplicitSelection: (signal) => runtime!.preparePullRequestCandidateForExplicitContextSelection!(signal),
-        enumerateCandidates: (signal) => runtime!.augmentCurrentContextCandidates([branch], signal),
+        prepareExplicitSelection: (signal, ctx) => runtime!.preparePullRequestCandidateForExplicitContextSelection!(signal, ctx),
+        enumerateCandidates: (signal, ctx) => runtime!.augmentCurrentContextCandidates([branch], signal, ctx),
         resolveFallback: async (available) => available[0],
         requestSelection: (available) => fakeVscode.window.showQuickPick(
           available.map((snapshot) => ({ snapshot })),
@@ -437,7 +473,7 @@ const runScenario = async (options: {
         { subscriptions } as never,
         {
           recompute: (signal) => composition.recompute(signal),
-          selectContext: (signal) => composition.selectContext(signal),
+          selectContext: (signal, ctx) => composition.selectContext(signal, ctx),
           acceptRecomputed: (snapshot) => composition.acceptRecomputed(snapshot),
           acceptExplicit: (snapshot) => composition.acceptExplicit(snapshot),
         },
@@ -475,7 +511,9 @@ const runScenario = async (options: {
         };
       }
       if (options.operation === "public-context") {
+        armed = true;
         for (let count = 0; count < (options.publicCommandCount ?? 1); count += 1) await select();
+        armed = false;
       }
       candidates = await runtime.augmentCurrentContextCandidates([branch]);
     } else {
@@ -483,7 +521,10 @@ const runScenario = async (options: {
       assert.ok(redetect, `production PR redetect command must be registered; actual=${[...commands.keys()].join(",")}`);
       for (let count = 0; count < (options.redetectCount ?? 1); count += 1) await redetect();
     }
-    assert.deepEqual(errors, []);
+    if (options.selectionFault === "repository-unavailable") {
+      assert.deepEqual(errors, ["操作を完了できませんでした。詳細は Review Range Output を確認してください。"]);
+    } else if (options.selectionFault !== undefined) assert.equal(errors.length, 1);
+    else assert.deepEqual(errors, []);
     return {
       candidates,
       candidatesByRefresh,
@@ -526,6 +567,21 @@ test("T407 public Current Context command uses the T305 factory to prepare a pri
   assert.equal(result.sessionRequests.filter((createIfNone) => createIfNone).length, 1, "the user command prompts once for the private session");
   assert.equal(result.searchRequestCount, 1, "the authenticated T405 search runs before candidate enumeration");
   assert.deepEqual([...result.currentContextQuickPickKinds].sort(), ["branch", "pull-request"], "the same Current Context Quick Pick receives the prepared PR candidate");
+});
+
+test("T407 cache persistence error does not discard the authenticated live Current Context candidate", async () => {
+  const result = await runScenario({
+    privateApi: true,
+    interactiveSession: true,
+    operation: "public-context",
+    cacheWriteFailure: true,
+  });
+  assert.equal(result.searchRequestCount, 1, "private API authentication succeeds before cache persistence fails");
+  assert.equal(result.candidates.some((candidate) => candidate.context.kind === "pull-request"), true,
+    "a failed optional cache write must not discard the already acquired exact live snapshot");
+  assert.doesNotMatch(result.operationLogs.map(formatOperationLogEntry).join("\n"), /cache persistence denied/u);
+  assert.ok(result.operationLogs.some((entry) => entry.event === "succeeded" && entry.label === "Current Contextを選択"),
+    "the owning Current Context selection remains successful when the optional cache write fails");
 });
 
 test("T407 public Current Context factory path preserves saved, background, and wrong-account private selection contracts", async () => {
@@ -720,4 +776,47 @@ test("T407 suite is wired into the required test:unit command", async () => {
     readonly scripts: { readonly "test:unit": string };
   };
   assert.match(packageJson.scripts["test:unit"], /test-dist\/test\/unit\/t407-private-pr-context\.test\.js/);
+});
+
+for (const stage of ["repository-context-catalog", "repository-root-resolution"] as const) {
+  test("Issue142 registered command reports first failing " + stage, async () => {
+    const result = await runScenario({operation: "public-context", privateApi: true, interactiveSession: true, selectionFault: stage});
+    const terminal = result.operationLogs.filter(e => e.event === "failed" && e.selectionFailure !== undefined);
+    assert.equal(terminal.length, 1);
+    assert.equal(terminal[0]?.label, "Current Contextを選択");
+    assert.equal(terminal[0]?.selectionFailure, "stage=" + stage + " reason=EACCES");
+    assert.doesNotMatch(JSON.stringify(result.operationLogs), /dummyPrivate/u);
+  });
+}
+
+test("Issue142 registered selection reports the product-owned no-repository failure without identity data", async () => {
+  const result = await runScenario({
+    operation: "public-context",
+    privateApi: true,
+    interactiveSession: true,
+    selectionFault: "repository-unavailable",
+  });
+  const start = result.operationLogs.find(e => e.label === "Current Contextを選択" && e.event === "started");
+  assert.ok(start?.operationId);
+  const terminal = result.operationLogs.filter(e => e.operationId === start.operationId && ["failed", "succeeded", "cancelled"].includes(e.event));
+  assert.deepEqual(terminal.map(e => e.event), ["failed"]);
+  const failure = terminal[0]!;
+  assert.equal(failure.selectionFailure, "stage=repository-root-resolution reason=REVIEW_CONTEXTS_REPOSITORY_UNAVAILABLE");
+  assert.equal(failure.failureCategory, "permanent");
+  const output = formatOperationLogEntry(failure);
+  assert.match(output, /Review Contexts repository is unavailable\. origin=review-contexts\.resolve-repository/u);
+  assert.match(output, /callChain=selectContext>selection-preparation>repository-root-resolution cause=none/u);
+  assert.doesNotMatch(output, /revmem-t407-private-context-|github\.com|details were redacted/u);
+});
+
+test("Issue142 handled private search failure correlates the selection stage and reason on its original terminal", async () => {
+  const result = await runScenario({ privateApi:true, interactiveSession:true, wrongPreferredSession:true, retryFails:true, operation:"public-context" });
+  const start = result.operationLogs.find(e => e.label === "Current Contextを選択" && e.event === "started");
+  assert.ok(start?.operationId);
+  const terminal = result.operationLogs.filter(e => e.operationId === start.operationId && ["failed", "succeeded", "cancelled"].includes(e.event));
+  assert.equal(terminal.length, 1);
+  assert.equal(terminal[0]?.event, "failed");
+  assert.equal(terminal[0]?.selectionFailure, "stage=pr-discovery reason=GITHUB_PR_DETECTION_UNAVAILABLE");
+  assert.match(terminal[0]?.message ?? "", /GITHUB_PR_DETECTION_UNAVAILABLE reason=api/);
+  assert.equal(result.searchRequestCount, 2, "one existing retry, none added by diagnostics");
 });

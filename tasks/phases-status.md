@@ -3,6 +3,12 @@
 > 更新ルール: このファイルは `task-breakdown-planner`、`task-consistency-manager`、または `progress-sync-manager` を通してのみ更新する。
 
 ## 計画の前提
+- P4 Issue #142／PR #143 の現main統合候補：旧公開先端 f18439b と main d0f3f49 の実装・検証を保持。台帳の追記位置だけ競合したため両記録を統合した。候補の関連6スイート106/106、build・lint・型・構造の検査成功。8スイート並列114/115で、mainと同一の既報人工ハング試験の nested.pid 未生成が1件。直列対照は接続終了で結果未取得。元症状の原因・実GUI・統合版の正式レビューとCIは未確認。
+
+- P4 Issue #142（最新）：旧PRの限定統合は技術版 `8debbae` で通常再判定GO。設計追記の再確認と統合版の独立レビュー待ち。公開・元原因の確定は別。[限定統合の通常報告](../reports/issue-142-scoped-cache-integration-normal-20261222.md)。
+
+- P4 Issue #142: 明示選択診断の技術版と通常レビューを完了。既存PR #143は未変更、親判断と独立レビューは別。[通常記録](../reports/issue-142-selection-safe-diagnostics-normal-20261222.md)。
+- P4 Issue #142 既知製品例外: 本人の2026-12-22選択で狭い診断を追加。固定候補の独立前、通常必須0、[通常統合報告](../reports/issue-142-known-product-diagnostics-normal-20261222.md)。公開・元症状の原因は未確認。
 
 - P4 Issue #126 / PR #155: ロック試験1ファイルの後始末と失敗診断。通常レビューの必須1件を解消し、技術版 `fc08ec04a82719ac74a15c5e8bcea5e0f639b748` の自動CIが成功。[通常記録](../reports/issue-126-pr155-normal-consolidated-20261127.md)。残りは確定版の検証と正式独立レビュー。
 
