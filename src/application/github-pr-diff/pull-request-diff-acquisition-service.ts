@@ -16,7 +16,6 @@ import type {
 } from "./contracts";
 import { requirePullRequestDiffAcquisitionRequest } from "./request-validation";
 import type { OperationFeedbackContext } from "../operation-feedback/index";
-import { reportActiveOperationAcquisitionAttempt } from "../operation-feedback/index";
 
 /** Dependencies for the ordered T402 diff-acquisition workflow. */
 export interface PullRequestDiffAcquisitionServiceOptions {
@@ -37,19 +36,12 @@ interface ContentLoadSuccess {
 interface ContentLoadFailure {
   readonly kind: "failure";
   readonly reason: PullRequestDiffUnavailableReason;
-  readonly error?: unknown;
 }
 
-const safeField = (value: unknown, key: string): unknown => {
-  try { return (typeof value === "object" && value !== null) || typeof value === "function" ? (value as Record<string, unknown>)[key] : undefined; }
-  catch { return undefined; }
-};
-
-const isAbortError = (error: unknown): boolean => safeField(error, "name") === "AbortError";
-
 const localFailureReason = (error: unknown): PullRequestDiffUnavailableReason =>
-  safeField(error, "name") === "GitCommandFailedError" &&
-  safeField(safeField(error, "result"), "exitCode") === -1
+  typeof error === "object" && error !== null &&
+  (error as { readonly name?: unknown }).name === "GitCommandFailedError" &&
+  (error as { readonly result?: { readonly exitCode?: unknown } }).result?.exitCode === -1
     ? "git-timeout"
     : "git-failure";
 
@@ -79,84 +71,44 @@ export class PullRequestDiffAcquisitionService {
     assertCurrent();
     const attempts: PullRequestDiffAcquisitionAttempt[] = [];
     let local: Awaited<ReturnType<LocalPullRequestDiffPort["loadDiff"]>>;
-    let localThrown: unknown;
-    reportActiveOperationAcquisitionAttempt({ source: "local-git", status: "started" }, feedbackContext);
     try {
       local = await this.local.loadDiff(request, feedbackContext, signal);
       assertCurrent();
     } catch (error) {
-      if (signal?.aborted === true || isAbortError(error)) {
-        reportActiveOperationAcquisitionAttempt({ source: "local-git", status: "cancelled", error }, feedbackContext);
-        assertCurrent();
-        throw error;
-      }
+      assertCurrent();
       local = { kind: "unavailable", reason: localFailureReason(error) };
-      localThrown = error;
     }
     if (local.kind === "available") {
-      let built: ReturnType<typeof buildSnapshotFromLocalGitDiff>;
-      try {
-        built = buildSnapshotFromLocalGitDiff(request, local.diff);
-      } catch (error) {
-        reportActiveOperationAcquisitionAttempt({ source: "local-git", status: "failed", error }, feedbackContext);
-        throw error;
-      }
+      const built = buildSnapshotFromLocalGitDiff(request, local.diff);
       if (built.kind === "success") {
-        reportActiveOperationAcquisitionAttempt({ source: "local-git", status: "succeeded" }, feedbackContext);
         return { kind: "acquired", source: "local-git", snapshot: built.snapshot };
       }
       attempts.push({ source: "local-git", reason: built.reason });
-      reportActiveOperationAcquisitionAttempt({ source: "local-git", status: "failed", reason: built.reason }, feedbackContext);
     } else {
       attempts.push({ source: "local-git", reason: local.reason });
-      if (local.kind === "unavailable") reportActiveOperationAcquisitionAttempt({ source: "local-git", status: "failed", reason: local.reason, ...(localThrown === undefined ? {} : { error: localThrown }) }, feedbackContext);
     }
 
     let remote: Awaited<ReturnType<PullRequestRemoteDataPort["fetch"]>>;
-    let remoteThrown: unknown;
-    reportActiveOperationAcquisitionAttempt({ source: "github-patch", status: "started" }, feedbackContext);
     try {
       remote = await this.remote.fetch(request, feedbackContext, signal);
       assertCurrent();
-    } catch (error) {
-      if (signal?.aborted === true || isAbortError(error)) {
-        reportActiveOperationAcquisitionAttempt({ source: "github-patch", status: "cancelled", error }, feedbackContext);
-        assertCurrent();
-        throw error;
-      }
+    } catch {
+      assertCurrent();
       remote = { kind: "unavailable", reason: "api" };
-      remoteThrown = error;
     }
     if (remote.kind === "unavailable") {
       attempts.push({ source: "github-patch", reason: remote.reason });
       attempts.push({ source: "github-content", reason: remote.reason });
-      const failure = remoteThrown === undefined ? remote.error : remoteThrown;
-      reportActiveOperationAcquisitionAttempt({
-        source: "github-patch",
-        status: "failed",
-        reason: remote.reason,
-        ...(failure === undefined ? {} : { error: failure }),
-      }, feedbackContext);
-      reportActiveOperationAcquisitionAttempt({ source: "github-content", status: "skipped", reason: remote.reason }, feedbackContext);
       return { kind: "unavailable", attempts };
     }
     if (!metadataMatches(request, remote.metadata)) {
       attempts.push({ source: "github-patch", reason: "identity-mismatch" });
       attempts.push({ source: "github-content", reason: "identity-mismatch" });
-      reportActiveOperationAcquisitionAttempt({ source: "github-patch", status: "failed", reason: "identity-mismatch" }, feedbackContext);
-      reportActiveOperationAcquisitionAttempt({ source: "github-content", status: "skipped", reason: "identity-mismatch" }, feedbackContext);
       return { kind: "unavailable", attempts };
     }
 
-    let patched: ReturnType<typeof buildSnapshotFromGitHubPatches>;
-    try {
-      patched = buildSnapshotFromGitHubPatches(request, remote.files);
-    } catch (error) {
-      reportActiveOperationAcquisitionAttempt({ source: "github-patch", status: "failed", error }, feedbackContext);
-      throw error;
-    }
+    const patched = buildSnapshotFromGitHubPatches(request, remote.files);
     if (patched.kind === "success") {
-      reportActiveOperationAcquisitionAttempt({ source: "github-patch", status: "succeeded" }, feedbackContext);
       return {
         kind: "acquired",
         source: "github-patch",
@@ -165,40 +117,22 @@ export class PullRequestDiffAcquisitionService {
       };
     }
     attempts.push({ source: "github-patch", reason: patched.reason });
-    reportActiveOperationAcquisitionAttempt({ source: "github-patch", status: "failed", reason: patched.reason }, feedbackContext);
     if (patched.reason === "invalid-data") {
       attempts.push({ source: "github-content", reason: "invalid-data" });
-      reportActiveOperationAcquisitionAttempt({ source: "github-content", status: "skipped", reason: "invalid-data" }, feedbackContext);
       return { kind: "unavailable", attempts };
     }
 
-    reportActiveOperationAcquisitionAttempt({ source: "github-content", status: "started" }, feedbackContext);
-    let loaded: ContentLoadSuccess | ContentLoadFailure;
-    try {
-      loaded = await this.loadContents(request, remote.files, feedbackContext, signal);
-      assertCurrent();
-    } catch (error) {
-      reportActiveOperationAcquisitionAttempt({ source: "github-content", status: "cancelled", error }, feedbackContext);
-      throw error;
-    }
+    const loaded = await this.loadContents(request, remote.files, feedbackContext, signal);
+    assertCurrent();
     if (loaded.kind === "failure") {
       attempts.push({ source: "github-content", reason: loaded.reason });
-      reportActiveOperationAcquisitionAttempt({ source: "github-content", status: "failed", reason: loaded.reason, ...(loaded.error === undefined ? {} : { error: loaded.error }) }, feedbackContext);
       return { kind: "unavailable", attempts };
     }
-    let contentBuilt: ReturnType<typeof buildSnapshotFromFileContents>;
-    try {
-      contentBuilt = buildSnapshotFromFileContents(request, remote.files, loaded.contents);
-    } catch (error) {
-      reportActiveOperationAcquisitionAttempt({ source: "github-content", status: "failed", error }, feedbackContext);
-      throw error;
-    }
+    const contentBuilt = buildSnapshotFromFileContents(request, remote.files, loaded.contents);
     if (contentBuilt.kind === "failure") {
       attempts.push({ source: "github-content", reason: contentBuilt.reason });
-      reportActiveOperationAcquisitionAttempt({ source: "github-content", status: "failed", reason: contentBuilt.reason }, feedbackContext);
       return { kind: "unavailable", attempts };
     }
-    reportActiveOperationAcquisitionAttempt({ source: "github-content", status: "succeeded" }, feedbackContext);
     return {
       kind: "acquired",
       source: "github-content",
@@ -227,9 +161,8 @@ export class PullRequestDiffAcquisitionService {
         try {
           oldResult = await this.remote.readFile(request.repository, request.baseSha, file.oldPath, feedbackContext, signal);
           if (signal?.aborted) throw new DOMException("PR diff acquisition was superseded.", "AbortError");
-        } catch (error) {
-          if (signal?.aborted === true || isAbortError(error)) throw error;
-          return { kind: "failure", reason: "invalid-data", error };
+        } catch {
+          return { kind: "failure", reason: "invalid-data" };
         }
         if (oldResult.kind === "unavailable") return { kind: "failure", reason: oldResult.reason };
         oldContent = oldResult.kind === "binary"
@@ -241,9 +174,8 @@ export class PullRequestDiffAcquisitionService {
         try {
           newResult = await this.remote.readFile(request.repository, request.headSha, file.newPath, feedbackContext, signal);
           if (signal?.aborted) throw new DOMException("PR diff acquisition was superseded.", "AbortError");
-        } catch (error) {
-          if (signal?.aborted === true || isAbortError(error)) throw error;
-          return { kind: "failure", reason: "invalid-data", error };
+        } catch {
+          return { kind: "failure", reason: "invalid-data" };
         }
         if (newResult.kind === "unavailable") return { kind: "failure", reason: newResult.reason };
         newContent = newResult.kind === "binary"

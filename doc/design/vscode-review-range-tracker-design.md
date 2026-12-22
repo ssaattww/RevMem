@@ -1066,6 +1066,8 @@ folder actionはTree rowの同一action位置をprimary UIとし、Command Palet
 
 stack trace、source本文、GitHub token、credential、repository path、repository名、file path、file名、PR番号、PR titleはOutputへ追加しない。error message内の改行は1行へ正規化する。同一のError objectがoperation wrapperとUI error boundaryの双方へ到達した場合は、同じfailureを重複記録しない。
 
+明示的なReview Contextsの選択失敗では、操作IDに失敗区間、安全な理由コードと通過した計測境界を相関する。リポジトリ候補が0件の場合に製品が生成した既知例外は、生成元で確定した固定説明、固定の原因コード `REVIEW_CONTEXTS_REPOSITORY_UNAVAILABLE`、発生箇所 `review-contexts.resolve-repository` を同じ失敗終端に記録する。外部由来の同名・同コードの例外から既知の説明を推測しない。未知の自由文、実スタック、任意の原因文字列や識別情報を通常・詳細ログへ転記せず、画面の汎用通知、元の例外およびログ出力障害時の失敗結果を変更しない。
+
 失敗したoperationはOutput channelを表示して診断可能にするが、editor focusを奪わない。PR ProgressやGlobal再計算などがfail-closedで空表示・未確認表示へ戻る場合も、取得attemptまたは処理段階と原因をOutputへ残し、無言で`undefined`へ変換しない。長時間operationはwall-clock timeoutを追加する代わりに、処理段階が変化した時または匿名件数が進んだ時に`PROGRESS`を記録する。
 
 ## 17. エラー処理

@@ -351,20 +351,20 @@ export class FetchGitHubPullRequestDiffAdapter implements PullRequestRemoteDataP
 
   private async fetchJson(url: URL, signal?: AbortSignal): Promise<
     | { readonly kind: "available"; readonly payload: unknown; readonly response: Response }
-    | { readonly kind: "unavailable"; readonly reason: PullRequestDiffUnavailableReason; readonly error?: unknown }
+    | { readonly kind: "unavailable"; readonly reason: PullRequestDiffUnavailableReason }
   > {
     let response: Response;
     try {
       response = await this.fetchImplementation(url, { headers: this.headers(), signal });
-    } catch (error) {
-      return { kind: "unavailable", reason: "network", error };
+    } catch {
+      return { kind: "unavailable", reason: "network" };
     }
     const failure = classifyResponse(response);
     if (failure !== undefined) return { kind: "unavailable", reason: failure };
     try {
       return { kind: "available", payload: await response.json(), response };
-    } catch (error) {
-      return { kind: "unavailable", reason: "api", error };
+    } catch {
+      return { kind: "unavailable", reason: "api" };
     }
   }
 }

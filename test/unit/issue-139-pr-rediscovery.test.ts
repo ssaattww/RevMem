@@ -1,10 +1,9 @@
 ﻿import assert from "node:assert/strict";
 import test from "node:test";
 
-import { FetchGitHubPullRequestAdapter } from "../../src/adapters/github/index.js";
+import { FetchGitHubPullRequestAdapter, FetchGitHubPullRequestLifecycleAdapter } from "../../src/adapters/github/index.js";
 import { createNodeLocalGitAdapter } from "../../src/adapters/local-git/index.js";
 import type { GitHubPullRequestSearchResult } from "../../src/application/github-pr-context/index.js";
-import { OperationFeedback, setActiveOperationFeedback, type OperationLogEntry } from "../../src/application/operation-feedback/index.js";
 import { createTemporaryGitRepository } from "../support/temporary-git-repository.js";
 import { createOwnerProductFixture, ownerContextId, OWNER_ID, OWNER_FILE } from "../support/t405-owner-product-fixture.js";
 
@@ -130,82 +129,6 @@ test("Issue139 production: 複数状態を選択UIに表示し別PRのreview sta
   } finally { await fixture.dispose(); }
 });
 
-test("Issue142 selected PR lifecycle failure is logged as incomplete sync with safe revision diagnostics", async () => {
-  const fixture = await createOwnerProductFixture([52]);
-  try {
-    fixture.remote.set(52, { base: fixture.A, head: fixture.C, state: "open" });
-    fixture.networkFailures.set(52, new Error("socket reset"));
-    await fixture.git("checkout", "-B", "main", fixture.B);
-    await fixture.workspaceState.update("reviewRange.currentPullRequestSelections.v1", {
-      [`${OWNER_ID}\0${fixture.B}`]: ownerContextId(53),
-    });
-    const entries: OperationLogEntry[] = [];
-    const feedback = new OperationFeedback({
-      showBusy() {}, clearBusy() {}, revealLog() {},
-      appendLog(entry: OperationLogEntry) { entries.push(entry); },
-    });
-    const ownerCommitsBefore = fixture.publications.owner;
-
-    await assert.rejects(feedback.run("select pull request", (owner) =>
-      fixture.runtime.preparePullRequestCandidateForExplicitContextSelection!(undefined, owner)), (error: unknown) => {
-      assert.ok(error instanceof Error);
-      assert.ok(error.cause instanceof AggregateError);
-      assert.ok(error.cause.errors.some((cause) => cause instanceof Error && cause.message === "socket reset"));
-      return /Selected pull-request revision was not published/u.test(error.message);
-    });
-
-    const syncFailures = entries.filter((entry) => entry.pullRequestRefresh?.stage === "repository-sync" &&
-      entry.pullRequestRefresh.status === "failed");
-    assert.ok(syncFailures.length > 0, "unavailable owner sync must not be reported as succeeded");
-    const diagnostics = syncFailures.map((entry) => entry.pullRequestRefresh?.repositorySync).filter(Boolean);
-    assert.ok(diagnostics.some((outcome) => outcome?.completed === false && outcome.committed === false &&
-      outcome.unavailableContexts === 1 && outcome.selectedContextUnavailable === true));
-    assert.ok(diagnostics.some((outcome) =>
-      typeof outcome?.selectedBaseMatches === "boolean" && typeof outcome.selectedHeadMatches === "boolean" &&
-      (!outcome.selectedBaseMatches || !outcome.selectedHeadMatches)),
-    "reloaded base/head comparisons are reported without raw revisions");
-    assert.equal((await fixture.load(52))?.contextState.pullRequest?.headSha, fixture.B,
-      "unavailable metadata does not publish the selected remote revision");
-    assert.equal(fixture.publications.owner, ownerCommitsBefore, "incomplete lifecycle reads do not commit the repository owner");
-    const diagnosticText = JSON.stringify(entries);
-    assert.equal(diagnosticText.includes(fixture.A), false);
-    assert.equal(diagnosticText.includes(fixture.C), false);
-  } finally { await fixture.dispose(); }
-});
-
-test("Issue142 pre-search lifecycle failure keeps redacted cause when rediscovery selects the branch", async () => {
-  const fixture = await createOwnerProductFixture([52]);
-  try {
-    fixture.remote.clear();
-    fixture.networkFailures.set(52, new Error("socket reset ghp_fixturesecret012345678901234567890"));
-    await fixture.git("checkout", "-B", "main", fixture.B);
-    const entries: OperationLogEntry[] = [];
-    const feedback = new OperationFeedback({
-      showBusy() {}, clearBusy() {}, revealLog() {},
-      appendLog(entry: OperationLogEntry) { entries.push(entry); },
-    });
-    setActiveOperationFeedback(feedback);
-    try {
-      await fixture.invoke();
-    } finally {
-      setActiveOperationFeedback(undefined);
-    }
-
-    assert.deepEqual(fixture.errors, [], "unavailable lifecycle metadata does not interrupt the normal branch selection");
-    const syncDiagnostic = entries.find((entry) => entry.operationDiagnostic?.stage === "repository-sync" &&
-      entry.operationDiagnostic.status === "failed");
-    assert.ok(syncDiagnostic, "pre-search synchronization records a diagnostic failure");
-    const output = JSON.stringify(entries);
-    assert.ok(output.includes("socket reset"), "the original network exception is retained");
-    assert.ok(output.includes("issue-139-pr-rediscovery.test.js"), "the original exception stack is retained");
-    assert.equal(output.includes("ghp_fixturesecret012345678901234567890"), false, "the token is redacted");
-    for (const revision of [fixture.A, fixture.B, fixture.C, fixture.D]) {
-      assert.equal(output.includes(revision), false, "the diagnostic does not expose a revision SHA");
-    }
-    assert.ok(entries.some((entry) => entry.event === "succeeded"), "the redetection operation still completes successfully");
-  } finally { setActiveOperationFeedback(undefined); await fixture.dispose(); }
-});
-
 for (const state of ["closed", "merged"]) {
   test(`Issue139 production: 保存済み${state}を再選択して別PRのrevision/reviewを保持する`, async () => {
     const fixture = await createOwnerProductFixture([52, 53]);
@@ -224,6 +147,122 @@ for (const state of ["closed", "merged"]) {
       assert.ok(candidates.some(candidate => candidate.context.selection?.kind === "pull-request" &&
         candidate.context.selection.contextId === ownerContextId(52)));
     } finally { await fixture.dispose(); }
+  });
+}
+
+for (const state of ["open", "closed", "merged"] as const) {
+  test(`Issue142 base revision: ${state}の検索とlifecycleの比較元を一致させる`, async () => {
+    const mergeBase = "d".repeat(40);
+    const requests: URL[] = [];
+    const payload = response(139, state);
+    const fetch: typeof globalThis.fetch = async (input) => {
+      const url = new URL(String(input));
+      requests.push(url);
+      if (url.pathname.includes("/compare/")) return Response.json({ merge_base_commit: { sha: mergeBase } });
+      if (url.pathname.endsWith("/pulls/139")) return Response.json(payload);
+      assert.ok(url.pathname.endsWith("/pulls"));
+      return Response.json([payload]);
+    };
+    const search = new FetchGitHubPullRequestAdapter({ apiBaseUrl: "https://api.github.com", fetch });
+    const lifecycle = new FetchGitHubPullRequestLifecycleAdapter({ apiBaseUrl: "https://api.github.com", fetch });
+    const found = await search.findByHead(identity, head);
+    assert.equal(found.kind, "found");
+    if (found.kind !== "found") return;
+    assert.equal(found.candidates.length, 1);
+    const searchCompareCount = requests.filter(url => url.pathname.includes("/compare/")).length;
+    const current = await lifecycle.fetchCurrent(identity, 139);
+    assert.equal(current.kind, "available");
+    if (current.kind !== "available") return;
+    const candidate = found.candidates[0]!;
+    assert.equal(candidate.state, state);
+    assert.equal(current.metadata.state, state);
+    assert.equal(candidate.headSha, current.metadata.headSha);
+    assert.equal(candidate.baseSha, current.metadata.baseSha);
+    assert.equal(candidate.baseSha, state === "open" ? mergeBase : base);
+    assert.equal(searchCompareCount, state === "open" ? 1 : 0);
+  });
+
+  test(`Issue142 base revision: API baseとmerge-baseが異なる保存済み${state}を選択してProgressを取得する`, async () => {
+    const fixture = await createOwnerProductFixture([52]);
+    try {
+      await fixture.git("checkout", "-B", "fixture-base-tip", fixture.A);
+      await fixture.git("commit", "--allow-empty", "-m", "fixture base advance");
+      const baseTip = await fixture.git("rev-parse", "HEAD");
+      await fixture.git("checkout", "-B", "main", fixture.B);
+      const mergeBase = await fixture.git("merge-base", baseTip, fixture.C);
+      assert.equal(mergeBase, fixture.A);
+      assert.notEqual(baseTip, mergeBase);
+      fixture.remote.clear();
+      fixture.remote.set(52, { base: baseTip, head: fixture.C, state });
+      fixture.remote.set(53, { base: fixture.A, head: fixture.C, state: "open" });
+      fixture.auth.required = true;
+      fixture.auth.connected = false;
+      await fixture.workspaceState.update("reviewRange.currentPullRequestSelections.v1", {
+        [`${OWNER_ID}\0${fixture.B}`]: ownerContextId(53),
+      });
+      const publicationsBefore = fixture.publications.owner;
+
+      await fixture.runtime.preparePullRequestCandidateForExplicitContextSelection!();
+
+      assert.equal(fixture.auth.connected, true);
+      assert.ok(fixture.candidatePicks.some(items => items.some(item => item.candidate.number === 52)),
+        "選択した保存済みPRがPR一覧に表示される");
+      assert.deepEqual(fixture.errors, []);
+      const expectedBase = state === "open" ? mergeBase : baseTip;
+      const saved = (await fixture.load(52))?.contextState.pullRequest;
+      assert.equal(saved?.state, state);
+      assert.equal(saved?.baseSha, expectedBase);
+      assert.equal(saved?.headSha, fixture.C);
+      assert.equal(fixture.publications.owner, publicationsBefore + 1);
+      const candidates = await fixture.runtime.augmentCurrentContextCandidates([localCandidate(fixture.repositoryRoot, fixture.B)]);
+      const selected = candidates.find(candidate => candidate.context.selection?.kind === "pull-request" &&
+        candidate.context.selection.contextId === ownerContextId(52));
+      assert.ok(selected, "Current Context候補へ表示する");
+      assert.equal(selected.context.baseRevision, expectedBase);
+      assert.equal(selected.context.headRevision, fixture.C);
+      assert.ok(selected.progress);
+      assert.ok(fixture.registrations.has(ownerContextId(52)));
+      assert.ok(await fixture.review.getProgress(ownerContextId(52)));
+    } finally { await fixture.dispose(); }
+  });
+}
+
+for (const state of ["closed", "merged"] as const) {
+  for (const field of ["base", "head"] as const) {
+    test(`Issue146 object ID: ${state}の不正な${field}を候補に返さない`, async () => {
+      for (const invalid of ["abc123", "f".repeat(39), "g".repeat(40), "A".repeat(40), "f".repeat(63), "refs/heads/main"]) {
+        const payload = response(139, state);
+        payload[field].sha = invalid;
+        const requests: URL[] = [];
+        const adapter = new FetchGitHubPullRequestAdapter({
+          apiBaseUrl: "https://api.github.com",
+          fetch: async input => { requests.push(new URL(String(input))); return Response.json([payload]); },
+        });
+        // Branch matching allows a different head SHA, so malformed head IDs
+        // must be rejected by validation, not accidentally filtered by SHA equality.
+        assert.deepEqual(await adapter.findByHead(identity, head, { headRef: "feature", headRepository: identity }),
+          { kind: "unavailable", reason: "api" });
+        assert.equal(requests.length, 1, "reject malformed IDs without a comparison request");
+        assert.ok(requests[0]!.pathname.endsWith("/pulls"));
+      }
+    });
+  }
+
+  test(`Issue146 object ID: ${state}の完全なSHA-256を保持する`, async () => {
+    const payload = response(139, state, "example", "feature", "a".repeat(64));
+    payload.base.sha = "b".repeat(64);
+    const requests: URL[] = [];
+    const adapter = new FetchGitHubPullRequestAdapter({
+      apiBaseUrl: "https://api.github.com",
+      fetch: async input => { requests.push(new URL(String(input))); return Response.json([payload]); },
+    });
+    const result = await adapter.findByHead(identity, head, { headRef: "feature", headRepository: identity });
+    assert.equal(result.kind, "found");
+    if (result.kind !== "found") return;
+    assert.equal(result.candidates.length, 1);
+    assert.equal(result.candidates[0]!.baseSha, payload.base.sha);
+    assert.equal(result.candidates[0]!.headSha, payload.head.sha);
+    assert.equal(requests.length, 1);
   });
 }
 

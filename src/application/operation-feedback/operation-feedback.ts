@@ -1,8 +1,4 @@
-import type {
-  PullRequestDiffAcquisitionAttempt,
-  PullRequestDiffAcquisitionSource,
-  PullRequestDiffUnavailableReason,
-} from "../github-pr-diff/contracts";
+import type { PullRequestDiffAcquisitionAttempt } from "../github-pr-diff/contracts";
 import { formatPullRequestRefreshAliases, validatePullRequestRefreshAliases, type PullRequestRefreshAliases } from "./pull-request-refresh-aliases";
 
 /** Privacy-safe, count-only stages accepted by the shared operation feedback boundary. */
@@ -19,37 +15,7 @@ export interface OperationProgress {
 }
 
 /** Lifecycle event written to the Review Range diagnostic output. */
-export type OperationLogEvent = "started" | "progress" | "retry" | "acquisition" | "refresh" | "succeeded" | "failed" | "cancelled" | "no-result" | "degraded";
-
-export interface OperationAcquisitionAttempt {
-  readonly source: PullRequestDiffAcquisitionSource;
-  readonly status: "started" | "succeeded" | "failed" | "skipped" | "cancelled";
-  readonly reason?: PullRequestDiffUnavailableReason;
-  readonly error?: OperationErrorDiagnostic;
-}
-
-export type OperationStageDiagnosticStatus = "started" | "succeeded" | "failed" | "cancelled" | "no-result" | "degraded";
-
-/** Local-only, secret-redacted failure evidence. Paths and stack locations remain useful locally. */
-export interface OperationErrorDiagnostic {
-  readonly kind: "error" | "non-error";
-  readonly name?: string;
-  readonly message: string;
-  readonly code?: string;
-  readonly status?: string;
-  readonly stack?: string;
-  readonly cause?: OperationErrorDiagnostic;
-  readonly causes?: readonly OperationErrorDiagnostic[];
-  readonly omittedCauseCount?: number;
-}
-
-export interface OperationStageDiagnostic {
-  readonly stage: "cache-read" | "cache-persistence" | "repository-context-catalog" | "repository-root-resolution" | "repository-sync";
-  readonly status: OperationStageDiagnosticStatus;
-  readonly category?: OperationFailureCategory;
-  readonly code?: string;
-  readonly error?: OperationErrorDiagnostic;
-}
+export type OperationLogEvent = "started" | "progress" | "refresh" | "succeeded" | "failed" | "cancelled";
 
 export type PullRequestRefreshTrigger =
   | "current-context-refresh"
@@ -80,7 +46,7 @@ export type PullRequestRefreshStage =
   | "context-save"
   | "global-state-preparation";
 
-export type PullRequestRefreshStatus = "started" | "progress" | "succeeded" | "failed" | "cancelled" | "superseded" | "coalesced" | "no-result";
+export type PullRequestRefreshStatus = "started" | "progress" | "succeeded" | "failed" | "cancelled" | "superseded" | "coalesced";
 
 export type PullRequestRefreshReasonCode =
   | "explicit-selection-kept"
@@ -123,15 +89,6 @@ export interface PullRequestRefreshDiagnostic {
   readonly status: PullRequestRefreshStatus;
   readonly durationMs?: number;
   readonly counts?: PullRequestRefreshCounts;
-  /** Boolean/count-only result of an explicit owner sync; never contains identities or revisions. */
-  readonly repositorySync?: Readonly<{
-    readonly completed: boolean;
-    readonly committed: boolean;
-    readonly unavailableContexts: number;
-    readonly selectedContextUnavailable: boolean;
-    readonly selectedBaseMatches?: boolean;
-    readonly selectedHeadMatches?: boolean;
-  }>;
   readonly aliases?: PullRequestRefreshAliases;
   readonly reasonCode?: PullRequestRefreshReasonCode;
   /** Numeric-only causal links between refresh owners; never an identity value. */
@@ -145,6 +102,8 @@ export interface PullRequestRefreshDiagnostic {
 
 /** One source-content-free diagnostic entry for an extension operation. */
 export interface OperationLogEntry {
+  /** Sanitized local Output evidence for the first failed explicit-selection step. */
+  readonly selectionFailure?: string;
   /** UTC timestamp for the lifecycle event. */
   readonly timestamp: string;
   /** Generic operation label suitable for status and diagnostic output. */
@@ -153,23 +112,14 @@ export interface OperationLogEntry {
   readonly event: OperationLogEvent;
   /** Anonymous numeric progress for a progress event. */
   readonly progress?: OperationProgress;
-  /** Safe retry classification and one-based backoff attempt. */
-  readonly retryAttempt?: Readonly<{ readonly attempt: number; readonly category: OperationFailureCategory; readonly code?: string; readonly delayMs: number; readonly error?: OperationErrorDiagnostic }>;
-  readonly acquisitionAttempt?: OperationAcquisitionAttempt;
   /** Elapsed milliseconds for completed operations. */
   readonly durationMs?: number;
   /** Error class when the operation failed with an Error instance. */
   readonly errorName?: string;
-  /** Local failure evidence with secret values masked. */
+  /** Failure message sanitized for source-content-free Output diagnostics. */
   readonly message?: string;
-  /** Detailed local-only error evidence after secret-value redaction. */
-  readonly errorDetails?: OperationErrorDiagnostic;
   /** Safe classifier outcome for a failed operation; never includes dependency text. */
   readonly failureCategory?: OperationFailureCategory;
-  /** Reason retained when an operation ends without a selected result or is degraded/cancelled. */
-  readonly outcomeReason?: PullRequestRefreshReasonCode;
-  /** Fixed-stage operation diagnostic containing only an allowlisted error code. */
-  readonly operationDiagnostic?: OperationStageDiagnostic;
   /** Numeric correlation to the owning operation, present on PR refresh detail. */
   readonly operationId?: number;
   readonly pullRequestRefresh?: PullRequestRefreshDiagnostic;
@@ -235,7 +185,6 @@ export interface BoundedRetryOptions {
   readonly maxAttempts?: number;
   readonly signal?: AbortSignal;
   readonly sleep?: (milliseconds: number, signal?: AbortSignal) => Promise<void>;
-  readonly feedbackContext?: OperationFeedbackContext;
 }
 
 /** Successful value plus the safe retry sequence that preceded it. */
@@ -252,13 +201,28 @@ export interface OperationFeedbackContext {
 
 /** Explicit stale/cancelled terminal state; it is never retried. */
 export class OperationCancelledError extends Error {
-  public constructor(cause?: unknown) {
-    super("Operation was cancelled or superseded.", cause === undefined ? undefined : { cause });
+  public constructor() {
+    super("Operation was cancelled or superseded.");
     this.name = "OperationCancelledError";
   }
 }
 
+export type CurrentContextSelectionStep = "selection-preparation" | "candidate-enumeration" | "quick-pick" | "post-picker-revalidation" | "repository-context-catalog" | "repository-root-resolution" | "pr-discovery";
+
+/** Preserve the original error and control flow; record only the innermost failing step. */
+export const withCurrentContextDiagnosticStep = async <T>(
+  context: OperationFeedbackContext | undefined, step: CurrentContextSelectionStep, run: () => T | Promise<T>,
+): Promise<T> => {
+  try {
+    return await run();
+  } catch (error) {
+    context?.owner.noteSelectionFailure(context, step, error);
+    throw error;
+  }
+};
+
 interface ActiveOperation {
+  selectionFailure?: { step: CurrentContextSelectionStep; error: unknown; callers: CurrentContextSelectionStep[] };
   readonly id: number;
   readonly label: string;
   readonly startedAt: number;
@@ -267,9 +231,6 @@ interface ActiveOperation {
   boundaryFailure?: unknown;
   /** A superseded refresh makes the enclosing operation finish as cancelled. */
   boundaryCancelled?: boolean;
-  boundaryNoResult?: boolean;
-  boundaryDegraded?: boolean;
-  outcomeReason?: PullRequestRefreshReasonCode;
 }
 
 const MAX_OPERATION_LABEL_LENGTH = 96;
@@ -405,11 +366,6 @@ const SAFE_GITHUB_PR_DETECTION_REASONS = new Set(["rate-limit", "network", "api"
 const SAFE_GLOBAL_UNDERSTANDING_STAGES = new Set<GlobalUnderstandingFailureStage>(["path-discovery", "owner-capture", "scope-processing", "content-read", "calculation"]);
 const SAFE_GLOBAL_UNDERSTANDING_SCOPES = new Set(["repository-root", "folder"]);
 const SAFE_OPERATION_FAILURE_CATEGORIES = new Set<OperationFailureCategory>(["retryable", "permanent", "stale", "authentication", "validation"]);
-const SAFE_ACQUISITION_SOURCES = new Set<PullRequestDiffAcquisitionSource>(["local-git", "github-patch", "github-content"]);
-const SAFE_ACQUISITION_REASONS = new Set<PullRequestDiffUnavailableReason>([
-  "git-unavailable", "git-timeout", "missing-revision", "git-failure", "rate-limit", "authentication", "network", "timeout", "api",
-  "missing-file", "invalid-encoding", "missing-patch", "incomplete-patch", "identity-mismatch", "invalid-data", "diff-too-large",
-]);
 const SAFE_PULL_REQUEST_REFRESH_TRIGGERS = new Set<PullRequestRefreshTrigger>([
   "current-context-refresh", "review-contexts-refresh", "current-context-selection",
   "startup", "active-editor-change", "review-state-change", "retry", "pr-redetection",
@@ -421,7 +377,7 @@ const SAFE_PULL_REQUEST_REFRESH_STAGES = new Set<PullRequestRefreshStage>([
   "context-save", "global-state-preparation",
 ]);
 const SAFE_PULL_REQUEST_REFRESH_STATUSES = new Set<PullRequestRefreshStatus>([
-  "started", "progress", "succeeded", "failed", "cancelled", "superseded", "coalesced", "no-result",
+  "started", "progress", "succeeded", "failed", "cancelled", "superseded", "coalesced",
 ]);
 const SAFE_PULL_REQUEST_REFRESH_REASONS = new Set<PullRequestRefreshReasonCode>([
   "explicit-selection-kept", "unique-pr-match", "ambiguous-pr-match", "no-matching-pr",
@@ -466,20 +422,6 @@ const validatePullRequestRefreshDiagnostic = (
     if (!SAFE_PULL_REQUEST_REFRESH_COUNT_KEYS.has(key)) throw new TypeError("PR Progress refresh count is not allowlisted");
     counts[key] = validateOperationProgressCount(rawValue, `PR Progress refresh ${key}`);
   }
-  const repositorySync = value.repositorySync;
-  if (repositorySync !== undefined) {
-    if (typeof repositorySync.completed !== "boolean" || typeof repositorySync.committed !== "boolean" ||
-      typeof repositorySync.selectedContextUnavailable !== "boolean") {
-      throw new TypeError("PR Progress repository-sync flags must be boolean");
-    }
-    validateOperationProgressCount(repositorySync.unavailableContexts, "PR Progress repository-sync unavailable contexts");
-    for (const [name, flag] of [
-      ["selectedBaseMatches", repositorySync.selectedBaseMatches],
-      ["selectedHeadMatches", repositorySync.selectedHeadMatches],
-    ] as const) {
-      if (flag !== undefined && typeof flag !== "boolean") throw new TypeError(`PR Progress repository-sync ${name} must be boolean`);
-    }
-  }
   return Object.freeze({
     generation: value.generation,
     trigger: value.trigger,
@@ -487,7 +429,6 @@ const validatePullRequestRefreshDiagnostic = (
     status: value.status,
     ...(value.durationMs === undefined ? {} : { durationMs: value.durationMs }),
     ...(Object.keys(counts).length === 0 ? {} : { counts: Object.freeze(counts) }),
-    ...(repositorySync === undefined ? {} : { repositorySync: Object.freeze({ ...repositorySync }) }),
     ...(aliases === undefined ? {} : { aliases }),
     ...(value.reasonCode === undefined ? {} : { reasonCode: value.reasonCode }),
     ...(value.relatedOperationId === undefined ? {} : { relatedOperationId: value.relatedOperationId }),
@@ -550,17 +491,22 @@ const safeErrorName = (error: Error): string =>
   SAFE_ERROR_NAMES.has(error.name) ? error.name : "Error";
 
 const safeErrorCode = (error: unknown): string | undefined => {
-  const code = safeReadErrorField(error, "code");
+  if (typeof error !== "object" || error === null || !("code" in error)) return undefined;
+  const code = (error as { readonly code?: unknown }).code;
   return typeof code === "string" && SAFE_ERROR_CODES.has(code) ? code : undefined;
 };
 
 const errorField = (error: unknown, field: "code" | "status" | "name"): unknown =>
-  safeReadErrorField(error, field);
+  typeof error === "object" && error !== null && field in error
+    ? (error as Record<string, unknown>)[field]
+    : undefined;
 
 const isTimedOutGitCommand = (error: unknown): boolean => {
   if (errorField(error, "name") !== "GitCommandFailedError") return false;
-  const result = safeReadErrorField(error, "result");
-  return safeReadErrorField(result, "exitCode") === -1;
+  if (typeof error !== "object" || error === null || !("result" in error)) return false;
+  const result = (error as { readonly result?: unknown }).result;
+  return typeof result === "object" && result !== null &&
+    (result as { readonly exitCode?: unknown }).exitCode === -1;
 };
 
 /**
@@ -570,13 +516,13 @@ const isTimedOutGitCommand = (error: unknown): boolean => {
  */
 export const classifyOperationFailure = (error: unknown): OperationFailureClassification => {
   if (
-    safeInstanceOf(error, (candidate) => candidate instanceof OperationCancelledError) ||
+    error instanceof OperationCancelledError ||
     errorField(error, "name") === "AbortError" ||
     errorField(error, "name") === "StaleReviewStateError"
   ) {
     return { kind: "stale" };
   }
-  if (isOperationDiagnosticError(error)) {
+  if (error instanceof OperationDiagnosticError) {
 
     if (error.diagnostic.code === "GITHUB_PR_DETECTION_UNAVAILABLE") {
       switch (error.diagnostic.reason) {
@@ -596,7 +542,7 @@ export const classifyOperationFailure = (error: unknown): OperationFailureClassi
   const status = errorField(error, "status");
   if (status === 401 || status === 403) return { kind: "authentication" };
   if (status === 429) return { kind: "retryable" };
-  if (safeInstanceOf(error, (candidate) => candidate instanceof TypeError) || errorField(error, "name") === "ValidationError") {
+  if (error instanceof TypeError || errorField(error, "name") === "ValidationError") {
     return { kind: "validation" };
   }
   const code = safeErrorCode(error);
@@ -681,12 +627,10 @@ export const runWithBoundedRetry = async <T>(
         rememberRetryAttempts(error, attempts);
         throw error;
       }
-      const retryAttempt = Object.freeze({
+      attempts.push(Object.freeze({
         category: classification.kind,
         ...(classification.code === undefined ? {} : { code: classification.code })
-      });
-      attempts.push(retryAttempt);
-      options.feedbackContext?.owner.reportRetryAttempt(retryAttempt, attempt, 25 * (2 ** (attempt - 1)), options.feedbackContext, error);
+      }));
       await sleep(25 * (2 ** (attempt - 1)), options.signal);
     }
   }
@@ -715,165 +659,62 @@ const formatOperationDiagnostic = (diagnostic: OperationDiagnostic): string => {
   return `${diagnostic.code} attempts=${attempts.length === 0 ? "none" : attempts.join(" -> ")}; final=${finalAttempt}${omitted}`;
 };
 
-const MAX_ERROR_MESSAGE_LENGTH = 4_000;
-const MAX_ERROR_STACK_LENGTH = 12_000;
-const MAX_ERROR_STACK_LINES = 48;
-const MAX_ERROR_CAUSE_DEPTH = 4;
-
-const redactDiagnosticSecrets = (value: string): string => value
-  .replace(/-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/giu, "[REDACTED PRIVATE KEY]")
-  .replace(/\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/giu, "[REDACTED TOKEN]")
-  .replace(/\b(authorization|proxy-authorization)\s*[:=]\s*(?:bearer|basic)\s+[^\s,;]+/giu, "$1: [REDACTED]")
-  .replace(/\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}/giu, "$1 [REDACTED]")
-  .replace(/\b(cookie|set-cookie)\s*[:=]\s*[^\r\n]+/giu, "$1: [REDACTED]")
-  .replace(/\b(access[_-]?token|refresh[_-]?token|token|password|passwd|pwd|passphrase|client[_-]?secret|api[_-]?key|secret)["']?\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/giu, "$1=[REDACTED]")
-  .replace(/(https?:\/\/)[^/@\s]+:[^/@\s]+@/giu, "$1[REDACTED]@");
-
-const normalizedDiagnosticText = (value: string, maximum: number): string => {
-  const redacted = redactDiagnosticSecrets(value.replace(/\0/gu, "\\0"));
-  return redacted.length <= maximum ? redacted : `${redacted.slice(0, maximum - 32)} … [truncated ${redacted.length - maximum + 32} chars]`;
+const selectionStepSummary: Record<CurrentContextSelectionStep, string> = {
+  "repository-root-resolution": "Could not resolve the repository root.",
+  "repository-context-catalog": "Could not read the repository context catalog.",
+  "pr-discovery": "Pull request search did not return candidates.",
+  "quick-pick": "Candidate picker failed.",
+  "candidate-enumeration": "Could not enumerate candidate contexts.",
+  "post-picker-revalidation": "Could not revalidate the chosen candidate.",
+  "selection-preparation": "Could not prepare selection.",
 };
 
-const safeReadErrorField = (error: unknown, field: string): unknown => {
-  try {
-    if ((typeof error !== "object" || error === null) && typeof error !== "function") return undefined;
-    return (error as Record<string, unknown>)[field];
-  } catch {
-    return undefined;
-  }
+const ownData = (value: unknown, key: string): unknown => {
+  if (typeof value !== "object" || value === null) return undefined;
+  try { return Object.getOwnPropertyDescriptor(value, key)?.value; } catch { return undefined; }
 };
 
-const safeInstanceOf = (value: unknown, check: (value: unknown) => boolean): boolean => {
-  try {
-    return check(value);
-  } catch {
-    return false;
-  }
+const selectionCode = (value: unknown): string | undefined => {
+  const code = ownData(value, "code");
+  return typeof code === "string" && SAFE_ERROR_CODES.has(code) ? code : undefined;
 };
 
-const isOperationDiagnosticError = (value: unknown): value is OperationDiagnosticError =>
-  safeInstanceOf(value, (candidate) => candidate instanceof OperationDiagnosticError);
+const selectionCodeDescriptions: Readonly<Record<string, string>> = {
+  ENOENT: "File or directory not found.", EACCES: "Access denied.", EPERM: "Operation not permitted.",
+  ETIMEDOUT: "Request timed out.", ECONNRESET: "Connection reset.", ECONNREFUSED: "Connection refused.",
+  EIO: "Input/output failure.", EBUSY: "Resource busy.", ENOSPC: "No space left.",
+};
 
-const MAX_DIAGNOSTIC_CAUSES = 16;
-const unreadableErrorCause = Object.freeze({
-  name: "UnreadableErrorCause",
-  message: "An error cause could not be read safely.",
+const repositoryUnavailableDiagnostic = Object.freeze({
+  code: "REVIEW_CONTEXTS_REPOSITORY_UNAVAILABLE",
+  origin: "review-contexts.resolve-repository",
+  message: "Review Contexts repository is unavailable.",
 });
+const repositoryUnavailableErrors = new WeakSet<object>();
 
-interface SafeErrorArrayRead {
-  readonly values: readonly unknown[];
-  readonly omittedCount: number;
-}
-
-const safeReadErrorArray = (value: unknown): SafeErrorArrayRead | undefined => {
-  try {
-    if (!Array.isArray(value)) return undefined;
-    const length = value.length;
-    if (!Number.isSafeInteger(length) || length < 0) return undefined;
-    if (length <= MAX_DIAGNOSTIC_CAUSES) {
-      const values: unknown[] = [];
-      for (let index = 0; index < length; index += 1) {
-        try {
-          values.push(value[index]);
-        } catch {
-          values.push(unreadableErrorCause);
-        }
-      }
-      return { values, omittedCount: 0 };
-    }
-
-    const values: unknown[] = [];
-    for (let index = 0; index < MAX_DIAGNOSTIC_CAUSES - 1; index += 1) {
-      try {
-        values.push(value[index]);
-      } catch {
-        values.push(unreadableErrorCause);
-      }
-    }
-    const omittedCount = length - MAX_DIAGNOSTIC_CAUSES;
-    values.push({
-      name: "OmittedErrorCauses",
-      message: `${omittedCount} additional error cause${omittedCount === 1 ? "" : "s"} omitted from the diagnostic sample.`,
-    });
-    try {
-      values.push(value[length - 1]);
-    } catch {
-      values.push(unreadableErrorCause);
-    }
-    return { values, omittedCount };
-  } catch {
-    return undefined;
-  }
+/** Creates the fixed failure at its producer without retaining any repository identity. */
+export const createReviewContextsRepositoryUnavailableError = (): Error => {
+  const error = new Error(repositoryUnavailableDiagnostic.message);
+  repositoryUnavailableErrors.add(error);
+  return error;
 };
 
-const safeDiagnosticScalar = (value: unknown): string | undefined => {
-  if (typeof value === "string") return value;
-  if (typeof value === "number" || typeof value === "boolean" || typeof value === "bigint") return String(value);
-  return undefined;
-};
-
-const createErrorDiagnostic = (
-  error: unknown,
-  seen: Set<object> = new Set(),
-  depth = 0,
-): OperationErrorDiagnostic => {
-  const identity = ((typeof error === "object" && error !== null) || typeof error === "function") ? error as object : undefined;
-  if (identity !== undefined && seen.has(identity)) {
-    return { kind: "non-error", message: "Circular error cause omitted." };
-  }
-  if (identity !== undefined) seen.add(identity);
-  const isError = safeInstanceOf(error, (candidate) => candidate instanceof Error);
-  const rawName = safeDiagnosticScalar(safeReadErrorField(error, "name"));
-  const rawMessage = safeDiagnosticScalar(safeReadErrorField(error, "message"));
-  const globalDiagnostic = identity === undefined ? undefined : globalUnderstandingFailureDiagnostics.get(identity);
-  const structuredMessage = globalDiagnostic !== undefined
-    ? formatGlobalUnderstandingFailureDiagnostic(globalDiagnostic)
-    : isOperationDiagnosticError(error)
-      ? formatOperationDiagnostic(error.diagnostic)
-      : undefined;
-  const primitiveMessage = typeof error === "string" ? error :
-    error === null || error === undefined || typeof error === "number" || typeof error === "boolean" || typeof error === "bigint"
-      ? String(error)
-      : undefined;
-  const message = normalizedDiagnosticText(
-    structuredMessage ?? rawMessage ?? primitiveMessage ?? (isError ? "Error has no readable message." : "Thrown non-Error value has no readable message."),
-    MAX_ERROR_MESSAGE_LENGTH,
-  );
-  const rawCode = safeDiagnosticScalar(safeReadErrorField(error, "code"));
-  const rawStatus = safeDiagnosticScalar(safeReadErrorField(error, "status"));
-  const rawStack = safeDiagnosticScalar(safeReadErrorField(error, "stack"));
-  let stack: string | undefined;
-  if (rawStack !== undefined) {
-    const redactedStack = redactDiagnosticSecrets(rawStack.replace(/\0/gu, "\\0"));
-    const stackLines = redactedStack.split(/\r?\n/u);
-    const lines = stackLines.slice(0, MAX_ERROR_STACK_LINES)
-      .map((line) => normalizedDiagnosticText(line, 1_000));
-    if (stackLines.length > MAX_ERROR_STACK_LINES) lines.push("… [stack lines truncated]");
-    stack = normalizedDiagnosticText(lines.join("\n"), MAX_ERROR_STACK_LENGTH);
-  }
-  let cause: OperationErrorDiagnostic | undefined;
-  const rawCause = safeReadErrorField(error, "cause");
-  if (rawCause !== undefined) {
-    cause = depth >= MAX_ERROR_CAUSE_DEPTH
-      ? { kind: "non-error", message: "Further error causes omitted after depth limit." }
-      : createErrorDiagnostic(rawCause, seen, depth + 1);
-  }
-  const rawCauses = safeReadErrorArray(safeReadErrorField(error, "errors"));
-  const causeValues = rawCauses?.values.filter((causeValue) => causeValue !== rawCause);
-  const causes = causeValues?.map((causeValue) => depth >= MAX_ERROR_CAUSE_DEPTH
-      ? { kind: "non-error" as const, message: "Further error causes omitted after depth limit." }
-      : createErrorDiagnostic(causeValue, seen, depth + 1));
-  if (identity !== undefined) seen.delete(identity);
+const selectionDetails = ({step, callers, error}: NonNullable<ActiveOperation["selectionFailure"]>) => {
+  const cause = ownData(error, "cause");
+  const known = typeof error === "object" && error !== null && repositoryUnavailableErrors.has(error)
+    ? repositoryUnavailableDiagnostic
+    : undefined;
+  const code = known?.code ?? selectionCode(error) ?? selectionCode(cause) ?? "unclassified";
+  const explanation = known === undefined
+    ? selectionStepSummary[step] + (selectionCodeDescriptions[code] ? " " + selectionCodeDescriptions[code] : "")
+    : `${known.message} origin=${known.origin}`;
+  // This is the observed operation call chain, not an OS/JS stack trace.
+  const path = ["selectContext", ...callers.slice().reverse(), step].join(">");
+  const causeKind = cause === undefined ? "none" : cause === error ? "cycle" : selectionCode(cause) ?? "unclassified";
+  const structured = error instanceof OperationDiagnosticError ? formatOperationDiagnostic(error.diagnostic) : undefined;
   return {
-    kind: isError ? "error" : "non-error",
-    ...(rawName === undefined ? {} : { name: normalizedDiagnosticText(rawName, 120) }),
-    message,
-    ...(rawCode === undefined ? {} : { code: normalizedDiagnosticText(rawCode, 256) }),
-    ...(rawStatus === undefined ? {} : { status: normalizedDiagnosticText(rawStatus, 128) }),
-    ...(stack === undefined ? {} : { stack }),
-    ...(cause === undefined ? {} : { cause }),
-    ...(causes === undefined || causes.length === 0 ? {} : { causes }),
-    ...(rawCauses === undefined || rawCauses.omittedCount === 0 ? {} : { omittedCauseCount: rawCauses.omittedCount }),
+    selectionFailure: "stage=" + step + " reason=" + code,
+    message: explanation + " callChain=" + path + " cause=" + causeKind + (structured ? " " + structured : ""),
   };
 };
 
@@ -881,17 +722,26 @@ const sanitizedFailureMessage = (error: unknown): string => {
   const identity = errorIdentity(error);
   const globalDiagnostic = identity === undefined ? undefined : globalUnderstandingFailureDiagnostics.get(identity);
   if (globalDiagnostic !== undefined) return formatGlobalUnderstandingFailureDiagnostic(globalDiagnostic);
-  if (isOperationDiagnosticError(error)) {
+  if (error instanceof OperationDiagnosticError) {
     return formatOperationDiagnostic(error.diagnostic);
   }
-  const details = createErrorDiagnostic(error);
+
+  const errorName = error instanceof Error ? safeErrorName(error) : undefined;
+  if (errorName === "GitCommandFailedError") return "Git command failed.";
+  if (errorName === "GitExecutableNotFoundError") return "Git executable was not found.";
+  if (errorName === "OperationCancelledError") return "Operation was superseded by a newer refresh.";
+
+  const code = safeErrorCode(error);
+  const base = code === undefined
+    ? "Operation failed; details were redacted."
+    : `Operation failed (code ${code}); details were redacted.`;
   const attempts = errorIdentity(error) === undefined ? undefined : retryAttemptsByError.get(errorIdentity(error)!);
-  if (attempts === undefined || attempts.length === 0) return details.message;
+  if (attempts === undefined || attempts.length === 0) return base;
   const retrySequence = attempts.map((attempt) => attempt.code ?? attempt.category).join(" -> ");
-  return `${details.message} retries=${retrySequence}; final=${classifyOperationFailure(error).kind}.`;
+  return `${base} retries=${retrySequence}; final=${classifyOperationFailure(error).kind}.`;
 };
 
-/** Projects a failure to a generic user-facing message. */
+/** Projects a failure to a generic UI message without exposing dependency text. */
 export const formatOperationFailureForUser = (error: unknown): string => {
   switch (classifyOperationFailure(error).kind) {
     case "authentication": return "認証を確認してから再試行してください。";
@@ -902,67 +752,29 @@ export const formatOperationFailureForUser = (error: unknown): string => {
   }
 };
 
-const failureDetails = (error: unknown): Pick<OperationLogEntry, "errorName" | "message" | "errorDetails" | "failureCategory"> => {
-  const errorDetails = createErrorDiagnostic(error);
-  return {
-    ...(errorDetails.name === undefined ? {} : { errorName: errorDetails.name }),
-    message: sanitizedFailureMessage(error),
-    errorDetails,
-    failureCategory: classifyOperationFailure(error).kind,
-  };
-};
+const failureDetails = (error: unknown): Pick<OperationLogEntry, "errorName" | "message" | "failureCategory"> =>
+  error instanceof Error
+    ? {
+      errorName: safeErrorName(error),
+      message: sanitizedFailureMessage(error),
+      failureCategory: classifyOperationFailure(error).kind,
+    }
+    : {
+      message: sanitizedFailureMessage(error),
+      failureCategory: classifyOperationFailure(error).kind,
+    };
 
 const errorIdentity = (error: unknown): object | undefined =>
   (typeof error === "object" && error !== null) || typeof error === "function"
     ? error as object
     : undefined;
 
-const failureComponents = (error: unknown, seen = new Set<unknown>()): unknown[] => {
-  if (seen.has(error)) return [];
-  seen.add(error);
-  const errors = safeReadErrorArray(safeReadErrorField(error, "errors"));
-  return errors === undefined ? [error] : errors.values.flatMap((item) => failureComponents(item, seen));
-};
-
-const preserveAggregateFailure = (
-  error: unknown,
-  errors: readonly unknown[],
-  cause: unknown,
-): AggregateError => {
-  const aggregate = new AggregateError(errors, safeDiagnosticScalar(safeReadErrorField(error, "message")), { cause });
-  const name = safeDiagnosticScalar(safeReadErrorField(error, "name"));
-  const stack = safeDiagnosticScalar(safeReadErrorField(error, "stack"));
-  const code = safeDiagnosticScalar(safeReadErrorField(error, "code"));
-  const status = safeDiagnosticScalar(safeReadErrorField(error, "status"));
-  if (name !== undefined) aggregate.name = name;
-  if (stack !== undefined) aggregate.stack = stack;
-  if (code !== undefined) Object.defineProperty(aggregate, "code", { configurable: true, enumerable: true, value: code });
-  if (status !== undefined) Object.defineProperty(aggregate, "status", { configurable: true, enumerable: true, value: status });
-  return aggregate;
-};
-
-const mergeOperationFailures = (...errors: readonly unknown[]): unknown => {
-  const seen = new Set<unknown>();
-  const components = errors.flatMap((error) => failureComponents(error, seen));
-  if (components.length <= 1) return components[0];
-  return new AggregateError(components, "Multiple related operation failures occurred.");
-};
-
-const containsOperationFailure = (outer: unknown, sought: unknown, seen = new Set<unknown>()): boolean => {
-  if (outer === sought) return true;
-  if (seen.has(outer)) return false;
-  seen.add(outer);
-  const errors = safeReadErrorArray(safeReadErrorField(outer, "errors"));
-  if (errors?.values.some((item) => containsOperationFailure(item, sought, seen)) === true) return true;
-  return containsOperationFailure(safeReadErrorField(outer, "cause"), sought, seen);
-};
-
 /**
  * Coordinates operation lifecycle logging with one shared activity status.
  *
- * Operation output is local diagnostics. Error evidence is retained after
- * secret-value redaction; callers must keep private environment data out of
- * public comments and artifacts.
+ * Labels are deliberately generic. Arbitrary dependency error messages are
+ * never copied into Output. Only fixed messages, explicitly allowlisted stable
+ * error names/codes, and validated structured diagnostics are projected.
  */
 export class OperationFeedback {
   private readonly active: ActiveOperation[] = [];
@@ -971,11 +783,16 @@ export class OperationFeedback {
   protected nextId = 0;
   private readonly reportedStorageLockScopes = new Set<string>();
 
-  public constructor(
-    private readonly host: OperationFeedbackHost,
-    private readonly now: () => number = () => Date.now(),
-    private readonly fallbackWriter: (line: string) => void = (line) => console.error(line),
-  ) {}
+  private readonly host: OperationFeedbackHost;
+
+  public constructor(host: OperationFeedbackHost, private readonly now: () => number = () => Date.now()) {
+    this.host = {
+      appendLog: entry => this.observeSink(() => host.appendLog(entry)),
+      revealLog: () => this.observeSink(() => host.revealLog()),
+      showBusy: (...args) => this.observeSink(() => host.showBusy(...args)),
+      clearBusy: () => this.observeSink(() => host.clearBusy()),
+    };
+  }
 
   /** Runs one operation while publishing start, success/failure, and busy status. */
   public async run<T>(label: string, operation: (context: OperationFeedbackContext) => Promise<T>): Promise<T> {
@@ -986,7 +803,7 @@ export class OperationFeedback {
       startedAt: this.now()
     };
     this.active.push(active);
-    this.appendHostLog({
+    this.host.appendLog({
       timestamp: new Date(active.startedAt).toISOString(),
       label: active.label,
       event: "started",
@@ -997,62 +814,44 @@ export class OperationFeedback {
     try {
       const result = await operation({ owner: this, id: active.id });
       const finishedAt = this.now();
-      if (active.boundaryFailure !== undefined) {
-        this.recordRunFailure(active.label, active.boundaryFailure, finishedAt, Math.max(0, finishedAt - active.startedAt), active.id);
-      } else if (active.boundaryCancelled === true) {
-        this.appendHostLog({
+      if (active.boundaryFailure === undefined && active.boundaryCancelled === true) {
+        this.host.appendLog({
           timestamp: new Date(finishedAt).toISOString(),
           label: active.label,
           event: "cancelled",
           operationId: active.id,
-          durationMs: Math.max(0, finishedAt - active.startedAt),
-          ...(active.outcomeReason === undefined ? {} : { outcomeReason: active.outcomeReason }),
+          durationMs: Math.max(0, finishedAt - active.startedAt)
         });
-      } else if (active.boundaryNoResult === true) {
-        this.appendHostLog({
-          timestamp: new Date(finishedAt).toISOString(),
-          label: active.label,
-          event: "no-result",
-          operationId: active.id,
-          durationMs: Math.max(0, finishedAt - active.startedAt),
-          ...(active.outcomeReason === undefined ? {} : { outcomeReason: active.outcomeReason }),
-        });
-      } else if (active.boundaryDegraded === true) {
-        this.appendHostLog({
-          timestamp: new Date(finishedAt).toISOString(),
-          label: active.label,
-          event: "degraded",
-          operationId: active.id,
-          durationMs: Math.max(0, finishedAt - active.startedAt),
-          ...(active.outcomeReason === undefined ? {} : { outcomeReason: active.outcomeReason }),
-        });
-      } else {
-        this.appendHostLog({
+      } else if (active.boundaryFailure === undefined) {
+        this.host.appendLog({
           timestamp: new Date(finishedAt).toISOString(),
           label: active.label,
           event: "succeeded",
           operationId: active.id,
           durationMs: Math.max(0, finishedAt - active.startedAt)
         });
+      } else {
+        this.recordRunFailure(
+          active.label,
+          active.boundaryFailure,
+          finishedAt,
+          Math.max(0, finishedAt - active.startedAt),
+          active.id
+        );
       }
       return result;
     } catch (error) {
       const finishedAt = this.now();
       const durationMs = Math.max(0, finishedAt - active.startedAt);
       if (active.boundaryFailure !== undefined) {
-        const terminalError = containsOperationFailure(error, active.boundaryFailure)
-          ? error
-          : mergeOperationFailures(active.boundaryFailure, error);
-        this.recordRunFailure(active.label, terminalError, finishedAt, durationMs, active.id);
-      } else if (classifyOperationFailure(error).kind === "stale") {
-        this.appendHostLog({
+        this.recordRunFailure(active.label, active.boundaryFailure, finishedAt, durationMs, active.id);
+      } else if (active.boundaryCancelled === true && errorField(error, "name") === "AbortError") {
+        this.host.appendLog({
           timestamp: new Date(finishedAt).toISOString(),
           label: active.label,
           event: "cancelled",
           operationId: active.id,
-          durationMs,
-          ...failureDetails(error),
-          outcomeReason: active.outcomeReason ?? "superseded-by-newer-generation",
+          durationMs
         });
       } else {
         this.recordRunFailure(active.label, error, finishedAt, durationMs, active.id);
@@ -1066,11 +865,21 @@ export class OperationFeedback {
       for (const listener of listeners ?? []) {
         try {
           listener();
-        } catch (error) {
-          this.reportLoggerFailure("operation-finish-listener", error);
+        } catch {
+          // Cleanup must not replace the operation's success/failure/cancellation result.
         }
       }
       this.publishStatus();
+    }
+  }
+
+  public noteSelectionFailure(context: OperationFeedbackContext, step: CurrentContextSelectionStep, error: unknown): void {
+    if (context.owner !== this) return;
+    const active = this.active.find((candidate) => candidate.id === context.id);
+    if (active !== undefined && (active.selectionFailure === undefined || !Object.is(active.selectionFailure.error, error))) {
+      active.selectionFailure = { step, error, callers: [] };
+    } else if (active?.selectionFailure !== undefined && active.selectionFailure.step !== step && !active.selectionFailure.callers.includes(step)) {
+      active.selectionFailure.callers.push(step);
     }
   }
 
@@ -1096,7 +905,7 @@ export class OperationFeedback {
     const validated = validateOperationProgress(progress);
     if (sameOperationProgress(active.progress, validated)) return;
     active.progress = validated;
-    this.appendHostLog({
+    this.host.appendLog({
       timestamp: new Date(this.now()).toISOString(),
       label: active.label,
       event: "progress",
@@ -1104,61 +913,6 @@ export class OperationFeedback {
       progress: validated,
     });
     this.publishStatus();
-  }
-
-  /** Records a retry before backoff so a cancellation during sleep keeps its preceding cause. */
-  public reportRetryAttempt(
-    attempt: OperationRetryAttempt,
-    attemptNumber: number,
-    delayMs: number,
-    context: OperationFeedbackContext,
-    error?: unknown,
-  ): void {
-    if (context.owner !== this || !Number.isSafeInteger(attemptNumber) || attemptNumber < 1 ||
-      !Number.isSafeInteger(delayMs) || delayMs < 0 || !SAFE_OPERATION_FAILURE_CATEGORIES.has(attempt.category)) return;
-    const active = this.active.find((candidate) => candidate.id === context.id);
-    if (active === undefined) return;
-    this.appendHostLog({
-      timestamp: new Date(this.now()).toISOString(),
-      label: active.label,
-      event: "retry",
-      operationId: active.id,
-      retryAttempt: {
-        attempt: attemptNumber,
-        category: attempt.category,
-        ...(attempt.code === undefined ? {} : { code: attempt.code }),
-        delayMs,
-        ...(error === undefined ? {} : { error: createErrorDiagnostic(error) }),
-      },
-    });
-  }
-
-  /** Records one route in the PR diff fallback chain, preserving its local error evidence. */
-  public reportAcquisitionAttempt(
-    attempt: Omit<OperationAcquisitionAttempt, "error"> & { readonly error?: unknown },
-    context?: OperationFeedbackContext,
-  ): void {
-    if (!SAFE_ACQUISITION_SOURCES.has(attempt.source) ||
-      (attempt.reason !== undefined && !SAFE_ACQUISITION_REASONS.has(attempt.reason))) return;
-    const active = context?.owner === this
-      ? this.active.find((candidate) => candidate.id === context.id)
-      : context === undefined
-        ? this.active.at(-1)
-        : undefined;
-    if (active === undefined) return;
-    const error = attempt.error === undefined ? undefined : createErrorDiagnostic(attempt.error);
-    this.appendHostLog({
-      timestamp: new Date(this.now()).toISOString(),
-      label: active.label,
-      event: "acquisition",
-      operationId: active.id,
-      acquisitionAttempt: {
-        source: attempt.source,
-        status: attempt.status,
-        ...(attempt.reason === undefined ? {} : { reason: attempt.reason }),
-        ...(error === undefined ? {} : { error }),
-      },
-    });
   }
 
   /** Appends one validated PR Progress refresh event to its owning operation. */
@@ -1176,13 +930,9 @@ export class OperationFeedback {
     validatePullRequestRefreshAliases(validated.aliases, validated.generation, { owner: this, id: active.id });
     if (validated.status === "cancelled" || validated.status === "superseded") {
       active.boundaryCancelled = true;
-      active.outcomeReason = validated.reasonCode ?? "superseded";
-    } else if (validated.status === "no-result") {
-      active.boundaryNoResult = true;
-      active.outcomeReason = validated.reasonCode ?? "no-matching-pr";
     }
     const event: OperationLogEvent = "refresh";
-    this.appendHostLog({
+    this.host.appendLog({
       timestamp: new Date(this.now()).toISOString(),
       label: "PR Progress refresh",
       event,
@@ -1198,88 +948,18 @@ export class OperationFeedback {
       this.pendingBoundaryDuplicates.delete(identity);
       return;
     }
-    const components = failureComponents(error);
-    const alreadyReported = new Set<object>();
-    for (const component of components) {
-      const componentIdentity = errorIdentity(component);
-      if (componentIdentity !== undefined && this.pendingBoundaryDuplicates.has(componentIdentity)) {
-        this.pendingBoundaryDuplicates.delete(componentIdentity);
-        alreadyReported.add(componentIdentity);
-      }
-    }
-    const unreportedComponents = components.filter((component) => {
-      const componentIdentity = errorIdentity(component);
-      return componentIdentity === undefined || !alreadyReported.has(componentIdentity);
-    });
-    const rawCause = safeReadErrorField(error, "cause");
-    const causeIdentity = errorIdentity(rawCause);
-    const causeWasReported = causeIdentity !== undefined && this.pendingBoundaryDuplicates.has(causeIdentity);
-    if (causeWasReported) this.pendingBoundaryDuplicates.delete(causeIdentity);
-    const unreportedCause = rawCause === undefined || causeWasReported ? undefined : rawCause;
-    const aggregateErrors = safeReadErrorArray(safeReadErrorField(error, "errors"));
-    const preserveAggregate = aggregateErrors !== undefined && unreportedComponents.length !== components.length;
-    if (components.length > 0 && unreportedComponents.length === 0 && unreportedCause === undefined && !preserveAggregate) return;
-    const reportableError = unreportedComponents.length === components.length
-      ? error
-      : preserveAggregate
-        ? preserveAggregateFailure(error, unreportedComponents, unreportedCause)
-        : unreportedComponents.length > 0
-          ? mergeOperationFailures(...unreportedComponents)
-          : error;
     const active = context?.owner === this
       ? this.active.find((candidate) => candidate.id === context.id)
       : undefined;
     if (active !== undefined) {
-      active.boundaryFailure = active.boundaryFailure === undefined
-        ? reportableError
-        : mergeOperationFailures(active.boundaryFailure, reportableError);
+      active.boundaryFailure ??= error;
       return;
     }
     const timestamp = this.now();
     const normalizedLabel = requireLabel(label);
     const id = ++this.nextId;
-    this.appendHostLog({ timestamp: new Date(timestamp).toISOString(), label: normalizedLabel, event: "started", operationId: id });
-    this.appendFailure(normalizedLabel, reportableError, timestamp, undefined, id);
-  }
-
-  /** Records an optional cache persistence failure without failing the owning operation. */
-  public reportStageDiagnostic(
-    stage: OperationStageDiagnostic["stage"],
-    error: unknown,
-    context?: OperationFeedbackContext,
-    status: OperationStageDiagnosticStatus = "failed",
-  ): void {
-    const active = context?.owner === this
-      ? this.active.find((candidate) => candidate.id === context.id)
-      : context === undefined
-        ? this.active.at(-1)
-        : undefined;
-    if (active === undefined) return;
-    const errorDetails = error === undefined ? undefined : createErrorDiagnostic(error);
-    const code = errorDetails?.code;
-    if (status === "cancelled" && stage !== "cache-read") {
-      active.boundaryCancelled = true;
-      active.outcomeReason = "superseded-by-newer-generation";
-    } else if (status === "no-result" && stage !== "cache-read") {
-      active.boundaryNoResult = true;
-      active.outcomeReason = "no-matching-pr";
-    } else if (status === "degraded") {
-      active.boundaryDegraded = true;
-      active.outcomeReason = "refresh-failed";
-    }
-    this.appendHostLog({
-      timestamp: new Date(this.now()).toISOString(),
-      label: active.label,
-      event: "refresh",
-      operationId: active.id,
-      operationDiagnostic: {
-        stage,
-        status,
-        ...(error === undefined || stage === "cache-persistence" ? {} : { category: classifyOperationFailure(error).kind }),
-        ...(code === undefined ? {} : { code }),
-        ...(errorDetails === undefined ? {} : { error: errorDetails }),
-      },
-    });
+    this.host.appendLog({ timestamp: new Date(timestamp).toISOString(), label: normalizedLabel, event: "started", operationId: id });
+    this.appendFailure(normalizedLabel, error, timestamp, undefined, id);
   }
 
   /** Returns whether an explicit parent operation already has a terminal handled failure. */
@@ -1307,14 +987,14 @@ export class OperationFeedback {
       return;
     }
     const timestamp = new Date(this.now()).toISOString();
-    this.appendHostLog({ timestamp, label: "Storage lock", event: "started" });
-    this.appendHostLog({
+    this.host.appendLog({ timestamp, label: "Storage lock", event: "started" });
+    this.host.appendLog({
       timestamp,
       label: "Storage lock",
       event: kind === "stale-recovered" ? "succeeded" : "failed",
       message: `Storage lock ${kind}.`
     });
-    if (kind !== "stale-recovered") this.revealHostLog();
+    if (kind !== "stale-recovered") this.host.revealLog();
   }
 
   private recordRunFailure(
@@ -1339,120 +1019,66 @@ export class OperationFeedback {
     durationMs?: number,
     operationId?: number,
   ): void {
-    this.appendHostLog({
+    const failure = this.active.find((candidate) => candidate.id === operationId)?.selectionFailure;
+    this.host.appendLog({
       timestamp: new Date(timestamp).toISOString(),
       label,
       event: "failed",
       ...(operationId === undefined ? {} : { operationId }),
       ...(durationMs === undefined ? {} : { durationMs }),
-      ...failureDetails(error)
+      ...this.diagnosticDetails(error, failure)
     });
-    this.revealHostLog();
+    this.host.revealLog();
+  }
+
+  private diagnosticDetails(error: unknown, failure?: ActiveOperation["selectionFailure"]): Partial<OperationLogEntry> {
+    try {
+      const details = failureDetails(error);
+      return failure && Object.is(error, failure.error) ? { ...details, ...selectionDetails(failure) } : details;
+    } catch {
+      // Unreadable error metadata must not replace the operation's original outcome.
+      return { message: "Diagnostic properties could not be read.", ...(failure && Object.is(error, failure.error) ? {selectionFailure: "stage=" + failure.step + " reason=unclassified"} : {}) };
+    }
+  }
+
+  protected observeSink(emit: () => void): void {
+    try { emit(); } catch { /* A failed observer must not change the operation result. */ }
   }
 
   private publishStatus(): void {
     const latest = this.active.at(-1);
     if (latest === undefined) {
-      try { this.host.clearBusy(); } catch (error) { this.reportLoggerFailure("clear-busy", error); }
+      this.host.clearBusy();
       return;
     }
-    try { this.host.showBusy(latest.label, this.active.length, latest.progress); }
-    catch (error) { this.reportLoggerFailure("show-busy", error); }
-  }
-
-  private appendHostLog(entry: OperationLogEntry): void {
-    try { this.host.appendLog(entry); }
-    catch (error) {
-      let line = "Review Range Output logger failed while writing an operation record.";
-      try { line += ` record=${formatOperationLogEntry(entry)}`; } catch { /* keep fallback safe */ }
-      this.reportLoggerFailure(line, error);
-    }
-  }
-
-  private revealHostLog(): void {
-    try { this.host.revealLog(); }
-    catch (error) { this.reportLoggerFailure("reveal-output", error); }
-  }
-
-  protected reportLoggerFailure(action: string, error: unknown): void {
-    try {
-      const details = createErrorDiagnostic(error);
-      const line = `[Review Range local fallback] ${action}: ${details.name ?? details.kind}: ${details.message}` +
-        (details.code === undefined ? "" : ` code=${details.code}`) +
-        (details.stack === undefined ? "" : `\n${details.stack}`);
-      this.fallbackWriter(line);
-    } catch {
-      // The fallback sink is best-effort and must never replace application outcomes.
-    }
+    this.host.showBusy(latest.label, this.active.length, latest.progress);
   }
 }
 
-const MAX_FORMATTED_ERROR_SUMMARIES = 64;
-const collectErrorEvidence = (
-  roots: readonly { readonly details: OperationErrorDiagnostic; readonly prefix: string }[],
-): { readonly summaryLines: readonly string[]; readonly stackLines: readonly string[] } => {
-  const pending = [...roots];
-  const summaryLines: string[] = [];
-  const stackLines: string[] = [];
-  while (pending.length > 0 && summaryLines.length < MAX_FORMATTED_ERROR_SUMMARIES) {
-    const current = pending.shift()!;
-    const identity = normalizedDiagnosticText(current.details.name ?? current.details.kind, 64);
-    const code = current.details.code === undefined ? "" : ` code=${normalizedDiagnosticText(current.details.code, 32)}`;
-    const status = current.details.status === undefined ? "" : ` status=${normalizedDiagnosticText(current.details.status, 16)}`;
-    const message = normalizedDiagnosticText(current.details.message, 80);
-    summaryLines.push(`${current.prefix}${identity}${code}${status}: ${message}`);
-    if (current.details.stack !== undefined) {
-      stackLines.push(`${current.prefix}stack:`);
-      for (const stackLine of current.details.stack.split("\n")) stackLines.push(`${current.prefix}  ${stackLine}`);
-    }
-    if (current.details.cause !== undefined) {
-      pending.push({ details: current.details.cause, prefix: `${current.prefix}caused by ` });
-    }
-    for (const cause of current.details.causes ?? []) {
-      pending.push({ details: cause, prefix: `${current.prefix}also caused by ` });
-    }
-  }
-  if (pending.length > 0) summaryLines.push("Further nested error summaries omitted at formatter limit.");
-  return { summaryLines, stackLines };
-};
-
-/** Formats local Output diagnostics, preserving error evidence after masking secret values. */
+/** Formats one compact, source-content-free line for the VS Code Output channel. */
 export const formatOperationLogEntry = (entry: OperationLogEntry): string => {
   const stage = entry.event === "started"
     ? "START"
     : entry.event === "progress"
       ? "PROGRESS"
-      : entry.event === "retry"
-        ? "RETRY"
-      : entry.event === "acquisition"
-        ? "ACQUIRE"
       : entry.event === "refresh"
         ? "REFRESH"
       : entry.event === "succeeded"
         ? "OK"
         : entry.event === "cancelled"
           ? "CANCEL"
-          : entry.event === "no-result"
-            ? "NO-RESULT"
-            : entry.event === "degraded"
-              ? "DEGRADED"
-              : "ERROR";
+        : "ERROR";
   const progress = entry.event === "progress" && entry.progress !== undefined
     ? ` stage=${entry.progress.stage} progress=${entry.progress.completed}${entry.progress.total === undefined ? "" : `/${entry.progress.total}`}`
     : "";
-  const retry = entry.retryAttempt === undefined ? "" :
-    ` attempt=${entry.retryAttempt.attempt} category=${entry.retryAttempt.category}${entry.retryAttempt.code === undefined ? "" : ` code=${entry.retryAttempt.code}`} backoff=${entry.retryAttempt.delayMs}ms`;
-  const acquisition = entry.acquisitionAttempt === undefined ? "" :
-    ` route=${entry.acquisitionAttempt.source} status=${entry.acquisitionAttempt.status}${entry.acquisitionAttempt.reason === undefined ? "" : ` reason=${entry.acquisitionAttempt.reason}`}`;
   const operation = entry.operationId === undefined ? "" : ` op=${entry.operationId}`;
   const duration = entry.durationMs === undefined ? "" : ` (${entry.durationMs} ms)`;
-  const error = entry.errorDetails === undefined
-    ? (entry.message === undefined ? "" : `: ${normalizedDiagnosticText(entry.message, MAX_ERROR_MESSAGE_LENGTH)}`)
-    : `: ${entry.errorDetails.name ?? entry.errorDetails.kind}: ${entry.errorDetails.message}`;
-  const failureCategory = entry.failureCategory !== undefined
+  const error = entry.event !== "failed" || entry.message === undefined
+    ? ""
+    : `: ${entry.errorName === undefined ? "" : `${boundedSingleLine(entry.errorName, 80)}: `}${boundedSingleLine(entry.message, 320)}`;
+  const failureCategory = entry.event === "failed" && entry.failureCategory !== undefined
     ? ` category=${entry.failureCategory}`
     : "";
-  const outcomeReason = entry.outcomeReason === undefined ? "" : ` reason=${entry.outcomeReason}`;
   const refresh = entry.pullRequestRefresh;
   const refreshDetails = refresh === undefined
     ? ""
@@ -1466,34 +1092,11 @@ export const formatOperationLogEntry = (entry: OperationLogEntry): string => {
       (refresh.causedByOperationId === undefined ? "" : ` causedByOp=${refresh.causedByOperationId}`) +
       (refresh.durationMs === undefined ? "" : ` duration=${refresh.durationMs}ms`) +
       Object.entries(refresh.counts ?? {}).map(([key, value]) => ` ${key}=${value}`).join("") +
-      (refresh.repositorySync === undefined ? "" :
-        ` syncCompleted=${refresh.repositorySync.completed} syncCommitted=${refresh.repositorySync.committed}` +
-        ` unavailableContexts=${refresh.repositorySync.unavailableContexts}` +
-        ` selectedContextUnavailable=${refresh.repositorySync.selectedContextUnavailable}` +
-        (refresh.repositorySync.selectedBaseMatches === undefined ? "" : ` selectedBaseMatches=${refresh.repositorySync.selectedBaseMatches}`) +
-        (refresh.repositorySync.selectedHeadMatches === undefined ? "" : ` selectedHeadMatches=${refresh.repositorySync.selectedHeadMatches}`)) +
       (refresh.reasonCode === undefined ? "" : ` reason=${refresh.reasonCode}`);
-  const operationDetails = entry.operationDiagnostic === undefined
-    ? ""
-    : ` stage=${entry.operationDiagnostic.stage} status=${entry.operationDiagnostic.status}` +
-      (entry.operationDiagnostic.category === undefined ? "" : ` category=${entry.operationDiagnostic.category}`) +
-      (entry.operationDiagnostic.code === undefined ? "" : ` code=${entry.operationDiagnostic.code}`);
-  const lines = [
+  return boundedSingleLine(
     `[${entry.timestamp}] ${stage}${operation} ${boundedSingleLine(entry.label, MAX_OPERATION_LABEL_LENGTH)}` +
-    `${progress}${retry}${acquisition}${duration}${refreshDetails}${operationDetails}${error}${failureCategory}${outcomeReason}`,
-  ];
-  const errorEvidence = collectErrorEvidence([
-    ...(entry.errorDetails === undefined ? [] : [{ details: entry.errorDetails, prefix: "  " }]),
-    ...(entry.operationDiagnostic?.error === undefined ? [] : [{ details: entry.operationDiagnostic.error, prefix: "  " }]),
-    ...(entry.acquisitionAttempt?.error === undefined ? [] : [{ details: entry.acquisitionAttempt.error, prefix: "  " }]),
-    ...(entry.retryAttempt?.error === undefined ? [] : [{ details: entry.retryAttempt.error, prefix: "  " }]),
-  ]);
-  lines.push(...errorEvidence.summaryLines, ...errorEvidence.stackLines);
-  const formatted = lines.join("\n");
-  const truncationMarker = "\n… [diagnostic output truncated after 24,000 chars]";
-  return formatted.length <= 24_000
-    ? formatted
-    : `${formatted.slice(0, 24_000 - truncationMarker.length)}${truncationMarker}`;
+    `${progress}${duration}${refreshDetails}${entry.selectionFailure === undefined ? "" : ` ${entry.selectionFailure}`}${error}${failureCategory}`,
+  );
 };
 
 let activeOperationFeedback: OperationFeedback | undefined;
@@ -1516,7 +1119,7 @@ export const runWithActiveOperationFeedback = <T>(
 ): Promise<T> => {
   const execute = (context: OperationFeedbackContext | undefined): Promise<T> => retry === undefined
     ? operation(context)
-    : runWithBoundedRetry(() => operation(context), { ...retry, feedbackContext: retry.feedbackContext ?? context }).then((result) => result.value);
+    : runWithBoundedRetry(() => operation(context), retry).then((result) => result.value);
   const feedback = activeOperationFeedback;
   if (parentContext !== undefined) return execute(parentContext);
   if (feedback === undefined) return execute(undefined);
@@ -1529,14 +1132,6 @@ export const reportActiveOperationProgress = (
   context?: OperationFeedbackContext,
 ): void => {
   (context?.owner ?? activeOperationFeedback)?.reportProgress(progress, context);
-};
-
-/** Records a safe attempt in the active GitHub/local PR diff acquisition fallback chain. */
-export const reportActiveOperationAcquisitionAttempt = (
-  attempt: Omit<OperationAcquisitionAttempt, "error"> & { readonly error?: unknown },
-  context?: OperationFeedbackContext,
-): void => {
-  (context?.owner ?? activeOperationFeedback)?.reportAcquisitionAttempt(attempt, context);
 };
 
 /** Reports one validated PR Progress lifecycle stage through the shared Output boundary. */
@@ -1559,16 +1154,6 @@ export const reportActiveOperationFailure = (
   context?: OperationFeedbackContext,
 ): void => {
   (context?.owner ?? activeOperationFeedback)?.reportFailure(label, error, context);
-};
-
-/** Records a fixed-stage diagnostic without changing operation success or failure. */
-export const reportActiveOperationStageDiagnostic = (
-  stage: OperationStageDiagnostic["stage"],
-  error: unknown,
-  context?: OperationFeedbackContext,
-  status: OperationStageDiagnosticStatus = "failed",
-): void => {
-  (context?.owner ?? activeOperationFeedback)?.reportStageDiagnostic(stage, error, context, status);
 };
 
 /** Returns whether activation has already installed the shared Output lifecycle. */

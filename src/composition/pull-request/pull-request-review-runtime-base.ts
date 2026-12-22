@@ -697,9 +697,10 @@ export class PullRequestReviewRuntime<Uri> {
     signal?.addEventListener("abort", abort, { once: true });
     const generation = ++this.progressGeneration;
     this.activeProgressContextId = contextId;
-    let registration: PullRequestReviewRuntimeRegistration | undefined;
+    this.progress.clear();
+    const registration = this.requireRegistration(contextId);
     const assertCurrent = (): void => {
-      if (registration === undefined || !this.isCurrentProgressGeneration(contextId, generation, registration) || cancellation.signal.aborted) {
+      if (!this.isCurrentProgressGeneration(contextId, generation, registration) || cancellation.signal.aborted) {
         throw new OperationCancelledError();
       }
     };
@@ -707,10 +708,7 @@ export class PullRequestReviewRuntime<Uri> {
       await runWithActiveOperationFeedback(
         "PR進捗を計算",
         async (feedbackContext) => {
-          this.progress.clear();
-          const currentRegistration = this.requireRegistration(contextId);
-          registration = currentRegistration;
-          const total = currentRegistration.snapshot.files.length;
+          const total = registration.snapshot.files.length;
           reportActiveOperationProgress({
             stage: "pull-request-files",
             completed: 0,
@@ -787,7 +785,7 @@ export class PullRequestReviewRuntime<Uri> {
           }, {
             maxFilesPerStage: 128,
             yieldControl: () => new Promise<void>((resolve) => setImmediate(resolve)),
-            isCurrent: () => this.isCurrentProgressGeneration(contextId, generation, currentRegistration) && !cancellation.signal.aborted,
+            isCurrent: () => this.isCurrentProgressGeneration(contextId, generation, registration) && !cancellation.signal.aborted,
           });
           assertCurrent();
           reportActiveOperationProgress({
@@ -800,15 +798,10 @@ export class PullRequestReviewRuntime<Uri> {
         parentFeedbackContext,
       );
     } catch (error) {
-      const ownerIsCurrent = this.progressGeneration === generation && this.activeProgressContextId === contextId;
-      if (!ownerIsCurrent || cancellation.signal.aborted) {
-        throw error instanceof OperationCancelledError ? error : new OperationCancelledError(error);
+      if (!this.isCurrentProgressGeneration(contextId, generation, registration)) {
+        throw error instanceof OperationCancelledError ? error : new OperationCancelledError();
       }
-      try {
-        this.progress.clear();
-      } catch (cleanupError) {
-        throw new AggregateError([error, cleanupError], "PR Progress failed and its tree cleanup also failed.", { cause: cleanupError });
-      }
+      this.progress.clear();
       throw error;
     } finally {
       signal?.removeEventListener("abort", abort);

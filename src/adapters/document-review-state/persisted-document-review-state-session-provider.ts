@@ -1,7 +1,6 @@
 import path from "node:path";
 
 import { gitInspectionStartPath } from "../local-git/index";
-import { reportActiveOperationFailure } from "../../application/operation-feedback/index";
 import type { NonGitSnapshotTracker } from "../../application/non-git-snapshots/index";
 import {
   GitHistoryRewriteRecoveryCoordinator,
@@ -187,37 +186,17 @@ export class DocumentReviewStateSessionProvider {
           try {
             const nextContent = await this.readProvenContent(
               descriptor,
-              session.target,
-              true
+              session.target
             );
-            const snapshotsPublished = await this.replaceSnapshots(
+            await this.replaceSnapshots(
               coordinates,
               nextContent,
               transaction.next.contextState,
               transaction.next.globalState,
               session.target
             );
-            if (!snapshotsPublished && session.target.contentHash !== undefined) {
-              throw new Error(
-                "Post-commit snapshot refresh could not prove content and state consistency; latest snapshots were invalidated."
-              );
-            }
-          } catch (error) {
-            let diagnosticError = error;
-            try {
-              await this.invalidateSnapshots(coordinates);
-            } catch (invalidationError) {
-              diagnosticError = new AggregateError(
-                [invalidationError],
-                "Post-commit snapshot refresh and invalidation failed.",
-                { cause: error }
-              );
-            }
-            try {
-              reportActiveOperationFailure("Document review snapshot refresh", diagnosticError);
-            } catch {
-              // Reporting is best-effort and must not turn a successful state commit into a failure.
-            }
+          } catch {
+            await this.invalidateSnapshots(coordinates).catch(() => undefined);
           }
         })
       }
@@ -420,8 +399,7 @@ export class DocumentReviewStateSessionProvider {
 
   private async readProvenContent(
     descriptor: DocumentEditorReviewDescriptor,
-    target: Readonly<ReviewStateFileTarget>,
-    propagateReadError = false
+    target: Readonly<ReviewStateFileTarget>
   ): Promise<string | undefined> {
     if (
       this.revisionSource === undefined ||
@@ -447,10 +425,7 @@ export class DocumentReviewStateSessionProvider {
         return undefined;
       }
       return result.content;
-    } catch (error) {
-      if (propagateReadError) {
-        throw error;
-      }
+    } catch {
       return undefined;
     }
   }
@@ -461,19 +436,19 @@ export class DocumentReviewStateSessionProvider {
     contextState: DeepReadonly<ReviewContextState>,
     globalState: DeepReadonly<RepositoryGlobalState>,
     target: Readonly<ReviewStateFileTarget>
-  ): Promise<boolean> {
+  ): Promise<void> {
     if (
       content === undefined ||
       !stateMatchesTarget(contextState, globalState, target)
     ) {
       await this.invalidateSnapshots(coordinates);
-      return false;
+      return;
     }
     const contextFile = contextState.files[target.fileId];
     const globalFile = globalState.files[target.fileId];
     if (contextFile === undefined || globalFile === undefined) {
       await this.invalidateSnapshots(coordinates);
-      return false;
+      return;
     }
 
     const now = this.nowMilliseconds();
@@ -490,17 +465,8 @@ export class DocumentReviewStateSessionProvider {
         content,
         reviewedRanges: globalFile.reviewed
       }, now);
-      return true;
     } catch (error) {
-      try {
-        await this.invalidateSnapshots(coordinates);
-      } catch (invalidationError) {
-        throw new AggregateError(
-          [error],
-          "Snapshot save and invalidation failed.",
-          { cause: invalidationError }
-        );
-      }
+      await this.invalidateSnapshots(coordinates).catch(() => undefined);
       throw error;
     }
   }

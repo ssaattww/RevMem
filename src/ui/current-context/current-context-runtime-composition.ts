@@ -1,6 +1,7 @@
 import { CurrentContextCandidateSelection } from "./current-context-candidate-selection";
 import {
   OperationCancelledError,
+  withCurrentContextDiagnosticStep,
   type OperationFeedbackContext,
 } from "../../application/operation-feedback/index";
 import {
@@ -95,20 +96,19 @@ export class CurrentContextRuntimeComposition {
   }
 
   public async selectContext(signal?: AbortSignal, feedbackContext?: OperationFeedbackContext): Promise<CurrentContextResolution> {
-    await this.port.prepareExplicitSelection?.(signal, feedbackContext);
+    await withCurrentContextDiagnosticStep(feedbackContext, "selection-preparation", () => this.port.prepareExplicitSelection?.(signal, feedbackContext));
     if (isAborted(signal)) throw new OperationCancelledError();
-    const candidates = await this.port.enumerateCandidates(signal, feedbackContext);
+    const candidates = await withCurrentContextDiagnosticStep(feedbackContext, "candidate-enumeration", () => this.port.enumerateCandidates(signal, feedbackContext));
     if (isAborted(signal)) throw new OperationCancelledError();
-    if (candidates.length === 0) return { kind: "unresolved" };
-    const selected = await this.selection.select(
+    const selected = await withCurrentContextDiagnosticStep(feedbackContext, "quick-pick", () => this.selection.select(
       candidates,
       (available) => this.port.requestSelection(available, signal)
-    );
+    ));
     if (isAborted(signal)) {
       throw new OperationCancelledError();
     }
     if (selected === undefined) return { kind: "cancelled" };
-    return this.revalidateSelection(selected, signal, feedbackContext);
+    return withCurrentContextDiagnosticStep(feedbackContext, "post-picker-revalidation", () => this.revalidateSelection(selected, signal, feedbackContext));
   }
 
   private async revalidateSelection(

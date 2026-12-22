@@ -2,6 +2,21 @@
 
 > 更新ルール: このファイルは `task-breakdown-planner`、`task-consistency-manager`、または `progress-sync-manager` を通してのみ更新する。
 
+## Issue #142：明示選択の失敗診断
+
+- P4・通常再レビュー必須0。main基準の独立候補のみ。旧PR #143の別変更を守るため統合・公開なし。現物・元事象の原因は未確定。[検証と判断](../reports/issue-142-selection-safe-diagnostics-normal-20261222.md)。
+- P4・既知製品例外の安全な診断を本人が選択。技術版 `787fb0b9a1ec4c9b07375a9668ea1344519939bf` の通常必須0、対象61件・unit1049件等成功。[通常統合報告](../reports/issue-142-known-product-diagnostics-normal-20261222.md)。独立確認、旧#143の固有差分保護、公開CI、本人環境の根因が残る。未知生データは今回対象外。
+
+## Issue #126 / PR #155 ロック試験の失敗処理
+
+- I126-PRE-FREEZE（P4、残作業S）: 通常レビューの必須指摘0件。CI は初回版と診断追加版とも成功。動作と検証の[通常記録](../reports/issue-126-pr155-normal-consolidated-20261127.md)、通常引継ぎは `handoffs/issue-126-pr155-normal-review-closure-20261127.yaml`。依存は既存T604/T605/T606統合検証。管理版での確認を残す。
+- I126-INDEPENDENT: 未実施。管理版の検証後に別担当。終了条件は #126 のみ。Windowsでの新規実測、製品とT607の変更は対象外。
+
+## Issue #146 PR #145 比較元不一致（2026-11-27）
+
+- I146-IMPL / I146-NORMAL-VERIFY (P4, S): 実装・対象回帰・通常再レビュー完了。technical_head `250d667b8d0e830632d047dbdcdfe4968418b82c`、対象101/101、通常再レビュー前回必須1件解消・新規必須0件（親担当提供）、自動push/PR CI 45962097811/45962103916 success。通常工程統合記録: [issue-146-pr145-normal-consolidated-20261127.md](../reports/issue-146-pr145-normal-consolidated-20261127.md)。記録HEAD `eda5220fd9e5151481e5f6c73e4a61063a3d1fce` の自動CI両方success。親判断: Skill変更不要、実装回帰として通常工程で閉鎖。所定検証構成は同技術HEAD CIで確認済み（ローカル一括全gateは未再実行）。通常引継ぎ記録追補commit_pending、後続HEADは外部引継ぎ。
+- I146-INDEPENDENT-REVIEW: 未着手（別担当）。予約・freeze・判定・公開は未実施。終了条件は #146 のみ、親 #142 の本人症状は未確定のためOpen、#143は維持、マージなし。
+
 ## Issues #136/#137 PR Progress refresh coordination and safe diagnostics (2026-10-06)
 
 - Current task: I137-ANONYMOUS-IDENTITY (P4, M), IR138-REQ-003 at `cc59c2c6357786afc8f03809088c540d90db22f2`. Existing branch `issue-136-137-refresh-and-safe-diagnostics`; implement the accepted short-lived alias contract, retain earlier fixes, correct the Issue136 evidence wording, validate and publish ordinary review-target commits. Independent closure follows the new fixed HEAD.
@@ -711,3 +726,5 @@
 ## 次回開始時の選択
 
 T610の独立final reviewとattestationを完了し、report-only最終HEADのexact-head CI後にPR #83をsquash mergeする。その後T608へ進む。
+
+- #142／#143 局所診断の独立指摘フォロー：技術版 `71c10971` で扱い済み失敗・sink障害を検証。原例外の未知メッセージ／stackのP0は未解決、旧予約維持、正式closureは未実施。[通常記録](../reports/issue-142-selection-safe-diagnostics-normal-20261222.md)。

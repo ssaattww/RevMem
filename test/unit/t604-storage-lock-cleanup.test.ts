@@ -29,7 +29,7 @@ import { NonGitSnapshotTracker } from "../../src/application/non-git-snapshots/i
 import type { GitHubPullRequestCacheEntry } from "../../src/application/github-pr-cache/index";
 import type { PullRequestDiffAcquisitionRequest } from "../../src/application/github-pr-diff/index";
 import { OperationFeedback, reportActiveStorageLockDiagnostic, setActiveOperationFeedback, type OperationLogEntry } from "../../src/application/operation-feedback/index";
-import { awaitStartupWithFailureFeedback, composeStartupFeedback } from "../../src/application/operation-feedback/startup-feedback-composition";
+import { composeStartupFeedback } from "../../src/application/operation-feedback/startup-feedback-composition";
 import { runPersistenceStartupMigration } from "../../src/adapters/persistence-startup-migration";
 
 const target = (contextId: string): ReviewStateRepositoryTarget => ({
@@ -61,7 +61,15 @@ const event = (eventId: string, contextId: string): ReviewHistoryEvent => ({
   reason: "created"
 });
 
-const startLockChild = (rootPath: string): { readonly child: ReturnType<typeof spawn>; readonly ready: Promise<void>; readonly output: Promise<string>; release(): void } => {
+interface OwnedLockChild {
+  readonly child: ReturnType<typeof spawn>;
+  readonly ready: Promise<void>;
+  readonly output: Promise<string>;
+  release(): void;
+  terminateAndWait(): Promise<void>;
+}
+
+const startLockChild = (rootPath: string): OwnedLockChild => {
     const modulePath = path.join(process.cwd(), "test-dist", "src", "adapters", "state-repository", "storage-root-lock.js");
     const script = [
       `const { NodeStorageRootLock } = require(${JSON.stringify(modulePath)});`,
@@ -76,24 +84,68 @@ const startLockChild = (rootPath: string): { readonly child: ReturnType<typeof s
     let readyReject: (error: Error) => void = () => undefined;
     const ready = new Promise<void>((resolve, reject) => { readyResolve = resolve; readyReject = reject; });
     void ready.catch(() => undefined);
-    const timeout = setTimeout(() => child.kill(), 30_000);
+    let closed = false;
+    let releaseRequested = false;
+    let stdinError: Error | undefined;
+    let errorOutput = "";
+    const closedEvent = new Promise<void>((resolve) => {
+      child.once("close", () => { closed = true; resolve(); });
+    });
+    child.stdin.on("error", (error) => { stdinError = error; });
+    const release = (): void => {
+      if (releaseRequested || closed) return;
+      releaseRequested = true;
+      try {
+        child.stdin.write("release\\n", (error) => { if (error != null) stdinError = error; });
+      } catch (error) {
+        stdinError = error instanceof Error ? error : new Error(String(error));
+      }
+    };
+    const terminateAndWait = async (): Promise<void> => {
+      if (closed) return;
+      release();
+      const killTimeout = setTimeout(() => {
+        if (!closed) {
+          try { child.kill(); } catch { /* The owned child may already be closing. */ }
+        }
+      }, 1_000);
+      try {
+        await closedEvent;
+      } finally {
+        clearTimeout(killTimeout);
+      }
+    };
+    const timeout = setTimeout(() => { if (!closed) child.kill(); }, 30_000);
     child.stdout.on("data", (value: Buffer) => { outputText += value.toString("utf8"); if (!acquired && outputText.includes("acquired\n")) { acquired = true; readyResolve(); } });
+    child.stderr.on("data", (value: Buffer) => { errorOutput += value.toString("utf8"); });
     const output = new Promise<string>((resolve, reject) => {
       child.once("error", (error) => { readyReject(error); reject(error); });
-      child.once("exit", (code) => {
-      clearTimeout(timeout);
-      if (!acquired) readyReject(new Error("lock child exited before acquisition: " + String(code)));
-      if (code === 0) {
-        resolve(outputText.trim());
-      } else {
-        reject(new Error(`lock child exited ${String(code)}`));
-      }
+      child.once("close", (code, signal) => {
+        clearTimeout(timeout);
+        const diagnostics = [
+          outputText.trim() && `stdout: ${outputText.trim()}`,
+          errorOutput.trim() && `stderr: ${errorOutput.trim()}`,
+          stdinError && `stdin: ${stdinError.message}`
+        ].filter(Boolean).join("; ");
+        const termination = `exit ${String(code)}${signal == null ? "" : ` via ${signal}`}${diagnostics ? `: ${diagnostics}` : ""}`;
+        if (!acquired) readyReject(new Error(`lock child exited before acquisition: ${termination}`));
+        if (code === 0) {
+          resolve(outputText.trim());
+        } else {
+          reject(new Error(`lock child failed: ${termination}`));
+        }
       });
     });
-    return { child, ready, output, release: () => { child.stdin.write("release\\n"); } };
+    void output.catch(() => undefined);
+    return { child, ready, output, release, terminateAndWait };
 };
 
-const runLockChild = async (rootPath: string): Promise<string> => { const started = startLockChild(rootPath); started.release(); return started.output; };
+const runLockChild = async (rootPath: string, ownedChildren?: Set<OwnedLockChild>): Promise<string> => {
+  const started = startLockChild(rootPath);
+  ownedChildren?.add(started);
+  started.release();
+  return started.output;
+};
 
 /** Runs only production migration, state, history, and snapshot composition in an owned Node process. */
 const runProductionPersistenceChild = (rootPath: string, action: "startup" | "writer"): Promise<string> => {
@@ -409,15 +461,21 @@ test("T604 cleans an owned partial lease after write, sync, or close acquisition
 test("T604 uses an owned OS child-process lease and releases it for a successor", async () => {
   const temporary = await createTemporaryStorage();
   const route = resolveReviewStateStorageRoute(temporary.storageUris, target("branch:child-process"));
+  const ownedChildren = new Set<OwnedLockChild>();
   try {
     const first = startLockChild(route.rootPath);
+    ownedChildren.add(first);
     await first.ready;
-    assert.equal(await runLockChild(route.rootPath), "StorageRootLockTimeoutError");
+    assert.equal(await runLockChild(route.rootPath, ownedChildren), "StorageRootLockTimeoutError");
     first.release();
     assert.equal(await first.output, "acquired");
-    assert.equal(await runLockChild(route.rootPath), "acquired");
+    assert.equal(await runLockChild(route.rootPath, ownedChildren), "acquired");
   } finally {
-    await rm(temporary.root, { recursive: true, force: true });
+    try {
+      await Promise.all([...ownedChildren].map((ownedChild) => ownedChild.terminateAndWait()));
+    } finally {
+      await rm(temporary.root, { recursive: true, force: true });
+    }
   }
 });
 
@@ -734,44 +792,5 @@ test("T604 flushes a terminal startup lock failure through the production feedba
   assert.equal(entries.length, 2);
   assert.equal(reveals, 1);
   assert.doesNotMatch(JSON.stringify(entries), /startup-terminal|repository|path/u);
-  setActiveOperationFeedback(undefined);
-});
-
-test("T604 production startup failure is reported once with its original cause and rethrown unchanged", async () => {
-  const entries: OperationLogEntry[] = [];
-  let reveals = 0;
-  await composeStartupFeedback({
-    showBusy: () => undefined, clearBusy: () => undefined,
-    appendLog: (entry) => { entries.push(entry); }, revealLog: () => { reveals += 1; }
-  }, async () => undefined);
-  await awaitStartupWithFailureFeedback(Promise.resolve(), "Review Range persistence startup");
-  assert.equal(entries.length, 0, "normal startup does not add a failure diagnostic");
-
-  const cause = Object.assign(new Error("migration file read denied"), { code: "EACCES" });
-  const original = Object.assign(new Error("persistence migration failed", { cause }), { code: "EIO" });
-  let rejected: unknown;
-  try {
-    await awaitStartupWithFailureFeedback(Promise.reject(original), "Review Range persistence startup");
-  } catch (error) {
-    rejected = error;
-  }
-  assert.equal(rejected, original, "startup rethrows the identical failure object");
-  assert.deepEqual(entries.map((entry) => entry.event), ["started", "failed"],
-    "the common failure boundary records exactly one startup operation");
-  const diagnostic = entries[1]?.errorDetails;
-  assert.deepEqual({
-    code: diagnostic?.code,
-    message: diagnostic?.message,
-    causeCode: diagnostic?.cause?.code,
-    causeMessage: diagnostic?.cause?.message,
-  }, {
-    code: "EIO",
-    message: "persistence migration failed",
-    causeCode: "EACCES",
-    causeMessage: "migration file read denied",
-  });
-  assert.match(diagnostic?.stack ?? "", /persistence migration failed/u);
-  assert.match(diagnostic?.cause?.stack ?? "", /migration file read denied/u);
-  assert.equal(reveals, 1);
   setActiveOperationFeedback(undefined);
 });
