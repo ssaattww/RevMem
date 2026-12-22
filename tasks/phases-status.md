@@ -3,6 +3,7 @@
 > 更新ルール: このファイルは `task-breakdown-planner`、`task-consistency-manager`、または `progress-sync-manager` を通してのみ更新する。
 
 ## 計画の前提
+- P4 Issue #142／PR #143 の現main統合候補：旧公開先端 f18439b と main d0f3f49 の実装・検証を保持。台帳の追記位置だけ競合したため両記録を統合した。候補の関連6スイート106/106、build・lint・型・構造の検査成功。8スイート並列114/115で、mainと同一の既報人工ハング試験の nested.pid 未生成が1件。直列対照は接続終了で結果未取得。元症状の原因・実GUI・統合版の正式レビューとCIは未確認。
 
 - P4 Issue #142（最新）：旧PRの限定統合は技術版 `8debbae` で通常再判定GO。設計追記の再確認と統合版の独立レビュー待ち。公開・元原因の確定は別。[限定統合の通常報告](../reports/issue-142-scoped-cache-integration-normal-20261222.md)。
 
@@ -249,3 +250,7 @@ flowchart LR
     P4 --> P6
     P5 --> P6
 ```
+
+### CI・配布診断（#131 / #147・#152）
+- 旧版の個別レビューは完了。子2件は[統合版](../reports/issue-131-pr153-t506-diagnostics-integration-20261222.md)のレビューと最終HEADのCIで判定する。親 #131 は実配布失敗時の診断を別途確認する。
+- [通常レビューと引き継ぎ](../reports/issue-131-pr153-t506-diagnostics-normal-review-20261222.md)を記録。元の2件の独立判定を今回の統合判定に転用しない。

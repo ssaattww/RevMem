@@ -729,4 +729,9 @@
 
 T610の独立final reviewとattestationを完了し、report-only最終HEADのexact-head CI後にPR #83をsquash mergeする。その後T608へ進む。
 
+- #142／#143 現main統合は台帳のみ競合解消。製品・設計・試験は両親の原本を保持。関連6スイート106/106、build・lint・型・構造成功。全8並列114/115の唯一の人工ハング試験はmain既報と同じ欠落。直列比較・GUI・本人の非公開環境の元症状は未確認。
 - #142／#143 局所診断の独立指摘フォロー：技術版 `71c10971` で扱い済み失敗・sink障害を検証。原例外の未知メッセージ／stackのP0は未解決、旧予約維持、正式closureは未実施。[通常記録](../reports/issue-142-selection-safe-diagnostics-normal-20261222.md)。
+
+## Issue #131 / 子 #147・#152：T506 と診断ログの統合
+- #153 に #148 を集約する[統合内容と検証範囲](../reports/issue-131-pr153-t506-diagnostics-integration-20261222.md)。両課題は統合PR #153でmain d0f3f49へ取り込み済み、#147/#152 CLOSED、0.1.68-pre公開成功。親 #131 は実配布失敗成果物の確認が残る。
+- [統合版の通常レビュー](../reports/issue-131-pr153-t506-diagnostics-normal-review-20261222.md)：必須指摘0件。直列28/28、専用T506は1/1。初回並列の人工ハング試験は27/28。独立最終判定と最終公開HEADのCIは別に確認する。
