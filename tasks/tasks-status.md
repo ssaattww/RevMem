@@ -716,3 +716,6 @@
 ## 次回開始時の選択
 
 T610の独立final reviewとattestationを完了し、report-only最終HEADのexact-head CI後にPR #83をsquash mergeする。その後T608へ進む。
+
+## Issue #131 / 子 #152：診断ログと履歴の統合
+- 通常レビュー必須0件。#153に旧報告を統合した候補の[検証範囲と残件](../reports/issue-131-pr153-normal-consolidated-20261222.md)。独立レビューと公開前。#131は実配布失敗成果物の確認待ち。
