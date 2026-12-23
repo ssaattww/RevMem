@@ -11,6 +11,27 @@ jobs:
   build-and-lint:
     runs-on: ubuntu-latest
     steps:
+      - name: Install the signed VS Code desktop package on the ephemeral runner
+        if: github.event_name == 'pull_request'
+        id: normal-desktop
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          version=1.130.0-1784734578
+          temp=$(mktemp -d)
+          chmod 0755 "$temp"  # Allow the APT _apt reader to traverse the disposable package directory.
+          cd "$temp"
+          curl --proto '=https' -fsSL --max-time 60 https://packages.microsoft.com/keys/microsoft.asc -o microsoft.asc
+          fingerprint=$(gpg --batch --show-keys --with-colons microsoft.asc | awk -F: '$1=="pub"{p=1} $1=="fpr" && p{print $10;p=0}')
+          test "$fingerprint" = BC528686B50D79E339D3721CEB3E94ADBE1229CF
+          echo "deb [arch=amd64 signed-by=$temp/microsoft.asc] https://packages.microsoft.com/repos/code stable main" > code.list
+          mkdir -p lists/partial
+          opts=(-o Dir::Etc::sourcelist="$temp/code.list" -o Dir::Etc::sourceparts=- -o Dir::State::lists="$temp/lists" -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=)
+          apt-get "${opts[@]}" --error-on=any update
+          apt-get "${opts[@]}" download "code:amd64=$version"
+          echo 'code code/add-microsoft-repo boolean false' | sudo debconf-set-selections
+          sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "./code_${version}_amd64.deb"
+          test "$(dpkg-query -W -f='${Version}' code)" = "$version"
       - uses: actions/checkout@v5
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -136,6 +157,14 @@ jobs:
           if-no-files-found: error
           retention-days: 14
           path: test-output/user-validation/
+      - name: Verify Global layer across two ordinary VS Code processes (Issue 103)
+        if: github.event_name == 'pull_request' && success()
+        run: |
+          if [[ '${{ steps.normal-desktop.outcome }}' != success ]]; then
+            echo "::error::Signed desktop package installation failed; see the install step."
+            exit 1
+          fi
+          node tools/run-ci-command.mjs test-global-layer-normal-restart xvfb-run -a bash test/vscode/normal-restart.sh test-output/ci/global-layer-restart.jsonl
       - name: Collect failure context
         if: failure()
         run: |

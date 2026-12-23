@@ -2,6 +2,11 @@
 
 > 更新ルール: このファイルは `task-breakdown-planner`、`task-consistency-manager`、または `progress-sync-manager` を通してのみ更新する。
 
+## Issue #103 / PR #150：通常終了後の表示選択（2026-12-23）
+
+- 通常検証・通常技術レビュー完了：1b342b22 の Ubuntu PR CI で別プロセスの復元と設定ファイル不変を確認。R103-N1 解消、必須0件。[通常レビューと検証結果](../reports/issue-103-pr150-normal-restart-20261223.md)。
+- 次は記録差分を同じ通常担当が確認し、別担当が独立最終レビューを行う。新しい独立判定・本人のマージ承認は未取得。
+
 ## Issue #126 / PR #155 ロック試験の失敗処理
 
 - I126-PRE-FREEZE（P4、残作業S）: 通常レビューの必須指摘0件。CI は初回版と診断追加版とも成功。動作と検証の[通常記録](../reports/issue-126-pr155-normal-consolidated-20261127.md)、通常引継ぎは `handoffs/issue-126-pr155-normal-review-closure-20261127.yaml`。依存は既存T604/T605/T606統合検証。管理版での確認を残す。
