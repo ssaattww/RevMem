@@ -246,3 +246,7 @@ flowchart LR
     P4 --> P6
     P5 --> P6
 ```
+
+### CI・配布診断（#131 / #147・#152）
+- 旧版の個別レビューは完了。子2件は[統合版](../reports/issue-131-pr153-t506-diagnostics-integration-20261222.md)のレビューと最終HEADのCIで判定する。親 #131 は実配布失敗時の診断を別途確認する。
+- [通常レビューと引き継ぎ](../reports/issue-131-pr153-t506-diagnostics-normal-review-20261222.md)を記録。元の2件の独立判定を今回の統合判定に転用しない。
